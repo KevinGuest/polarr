@@ -31,10 +31,7 @@ const MIME: Record<string, string> = {
   ".gif": "image/gif",
 };
 
-export async function GET(
-  req: Request,
-  ctx: { params: Promise<{ id: string }> },
-) {
+export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }) {
   const me = getAuthUserFromRequest(req);
   if (!me) return json({ error: "Unauthorized" }, { status: 401 });
 
@@ -49,9 +46,7 @@ export async function GET(
     return json({ error: "Not found" }, { status: 404 });
   }
 
-  const stored =
-    getPlaylistCoverPath(me.id, playlistId) ||
-    getPlaylistCoverPathById(playlistId);
+  const stored = getPlaylistCoverPath(me.id, playlistId) || getPlaylistCoverPathById(playlistId);
   if (!stored || !existsSync(stored)) {
     return json({ error: "No cover" }, { status: 404 });
   }
@@ -65,6 +60,17 @@ export async function GET(
   const ext = path.extname(resolved).toLowerCase();
   const type = MIME[ext] || "application/octet-stream";
   const { size, mtimeMs } = statSync(resolved);
+  const etag = `"${size}-${Math.round(mtimeMs)}"`;
+  // Unchanged since the browser's copy: answer 304 instead of resending it.
+  if (req.headers.get("if-none-match") === etag) {
+    return new Response(null, {
+      status: 304,
+      headers: {
+        "Cache-Control": "private, no-cache, must-revalidate",
+        ETag: etag,
+      },
+    });
+  }
   const body = readFileSync(resolved);
 
   return new Response(body, {
@@ -73,15 +79,12 @@ export async function GET(
       "Content-Type": type,
       "Content-Length": String(size),
       "Cache-Control": "private, no-cache, must-revalidate",
-      ETag: `"${size}-${Math.round(mtimeMs)}"`,
+      ETag: etag,
     },
   });
 }
 
-export async function POST(
-  req: NextRequest,
-  ctx: { params: Promise<{ id: string }> },
-) {
+export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   const me = await getAuthUser();
   if (!me) return json({ error: "Unauthorized" }, { status: 401 });
 
@@ -108,10 +111,7 @@ export async function POST(
 
   const ext = ALLOWED.get(file.type);
   if (!ext) {
-    return json(
-      { error: "Use a JPEG, PNG, WebP, or GIF image" },
-      { status: 400 },
-    );
+    return json({ error: "Use a JPEG, PNG, WebP, or GIF image" }, { status: 400 });
   }
 
   const dir = playlistCoversDir();

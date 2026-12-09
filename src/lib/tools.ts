@@ -73,9 +73,7 @@ export function whichSync(cmd: string): string | null {
       ? (process.env.PATHEXT || ".EXE;.CMD;.BAT").split(";").filter(Boolean)
       : [""];
   const names =
-    process.platform === "win32" && !path.extname(cmd)
-      ? exts.map((ext) => cmd + ext)
-      : [cmd];
+    process.platform === "win32" && !path.extname(cmd) ? exts.map((ext) => cmd + ext) : [cmd];
 
   for (const dir of pathEnv.split(path.delimiter)) {
     if (!dir) continue;
@@ -87,7 +85,10 @@ export function whichSync(cmd: string): string | null {
   return null;
 }
 
-async function pathWorks(filePath: string): Promise<boolean> {
+async function pathWorks(
+  filePath: string,
+  versionArgs: string[] = ["--version"],
+): Promise<boolean> {
   if (!fs.existsSync(filePath)) return false;
   try {
     fs.accessSync(filePath, fs.constants.X_OK);
@@ -98,7 +99,7 @@ async function pathWorks(filePath: string): Promise<boolean> {
       /* windows or no-op */
     }
   }
-  return probeCommand(filePath, ["--version"]);
+  return probeCommand(filePath, versionArgs);
 }
 
 /**
@@ -186,5 +187,7 @@ export function resolveFfmpeg(): string | null {
 export async function ffmpegAvailable(): Promise<boolean> {
   const file = resolveFfmpeg();
   if (!file) return false;
-  return pathWorks(file);
+  // ffmpeg takes "-version"; "--version" is an unknown option (non-zero exit),
+  // which made a working ffmpeg show as "Missing" in Admin and /api/status.
+  return pathWorks(file, ["-version"]);
 }

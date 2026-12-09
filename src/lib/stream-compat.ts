@@ -251,6 +251,7 @@ const inflightEncodes = new Map<string, Promise<{ path: string; size: number } |
 export async function ensureCompatM4a(
   filePath: string,
   quality: StreamQuality,
+  opts?: { /** Pre-encoder work: run ffmpeg at low priority. */ background?: boolean },
 ): Promise<{ path: string; size: number } | null> {
   const out = compatCachePath(filePath, quality);
   if (!out) return null;
@@ -267,14 +268,36 @@ export async function ensureCompatM4a(
 
   // Shared encodes must not die with the first requester's abort.
   const task = (async () => {
-    const encoded = await encodeTempFile(filePath, argsTail, "m4a", null);
+    // Encode inside the cache directory. The temp file used to live in
+    // os.tmpdir(), and in Docker /tmp and /data are different mounts: the
+    // rename below failed with EXDEV, the sidecar was never stored, every
+    // encode was thrown away (left behind in /tmp) and the pre-encoder
+    // re-encoded the library forever.
+    const encoded = await encodeTempFile(filePath, argsTail, "m4a", null, {
+      dir: path.dirname(out),
+      background: opts?.background,
+    });
     if (!encoded) return null;
     try {
       fs.renameSync(encoded.path, out);
+    } catch {
+      // Still not renameable (unusual mount): copy, then drop the temp file.
+      try {
+        fs.copyFileSync(encoded.path, out);
+        fs.unlinkSync(encoded.path);
+      } catch (err) {
+        console.error(
+          "[polarr] could not store sidecar:",
+          err instanceof Error ? err.message : err,
+        );
+        return encoded;
+      }
+    }
+    try {
       const st = fs.statSync(out);
       return { path: out, size: st.size };
     } catch {
-      return encoded;
+      return null;
     }
   })();
   inflightEncodes.set(out, task);
@@ -399,7 +422,7 @@ async function drainPreencodeQueue() {
         s.queued.clear();
         break;
       }
-      const ok = await ensureCompatM4a(filePath, quality);
+      const ok = await ensureCompatM4a(filePath, quality, { background: true });
       if (ok) {
         s.encoded += 1;
         if (s.cacheBytes >= 0) s.cacheBytes += ok.size;
@@ -413,6 +436,56 @@ async function drainPreencodeQueue() {
 }
 
 /**
+ * Reclaim disk from encodes that never became sidecars: the files older
+ * builds abandoned in os.tmpdir() (see ensureCompatM4a), and part files left
+ * in the cache by a crash. Anything touched in the last hour is left alone —
+ * it may be an encode or a download in flight.
+ */
+async function removeStrayEncodes(): Promise<void> {
+  const cutoff = Date.now() - 60 * 60_000;
+  const sweep = async (dir: string, isStray: (name: string) => boolean) => {
+    let names: string[];
+    try {
+      names = await fs.promises.readdir(dir);
+    } catch {
+      return 0;
+    }
+    let removed = 0;
+    let bytes = 0;
+    for (const name of names) {
+      if (!isStray(name)) continue;
+      const full = path.join(dir, name);
+      try {
+        const st = await fs.promises.stat(full);
+        if (!st.isFile() || st.mtimeMs > cutoff) continue;
+        await fs.promises.unlink(full);
+        removed += 1;
+        bytes += st.size;
+      } catch {
+        /* ignore */
+      }
+    }
+    if (removed) {
+      console.info(
+        `[polarr] removed ${removed} abandoned encodes from ${dir} (${(bytes / 1024 ** 3).toFixed(1)} GB)`,
+      );
+    }
+    return removed;
+  };
+  const cacheDir = encodeCacheDir();
+  const tmpDir = os.tmpdir();
+  await sweep(cacheDir, (name) => name.startsWith(PART_PREFIX));
+  if (path.resolve(tmpDir) !== path.resolve(cacheDir)) {
+    // Real sidecars only ever live in the cache dir, so in tmp both the old
+    // "polarr-compat-<pid>-…" temp names and part files are leftovers.
+    await sweep(
+      tmpDir,
+      (name) => /^polarr-compat-\d+-\d+-[a-z0-9]+\.m4a$/.test(name) || name.startsWith(PART_PREFIX),
+    );
+  }
+}
+
+/**
  * Enqueue sidecars for every library track that needs one (newest first) and
  * drop sidecars whose source no longer exists. Called after each library scan.
  */
@@ -422,6 +495,7 @@ export async function warmLibrarySidecars(paths: string[]): Promise<{
 }> {
   if (PREENCODE_DISABLED || !ffmpegBin()) return { queued: 0, removed: 0 };
   const s = preState();
+  await removeStrayEncodes();
   const expected = new Set<string>();
   let queued = 0;
   // One directory listing instead of an existsSync per track, and async stats:
@@ -556,18 +630,22 @@ export function serveCompatRangedFile(
   });
 }
 
+/** In-progress encodes inside the cache dir. Not a sidecar until renamed. */
+const PART_PREFIX = "polarr-part-";
+
 async function encodeTempFile(
   filePath: string,
   argsTail: string[],
   outExt: string,
   signal?: AbortSignal | null,
+  opts?: { dir?: string; background?: boolean },
 ): Promise<{ path: string; size: number } | null> {
   const ffmpeg = ffmpegBin();
   if (!ffmpeg) return null;
 
   const tmp = path.join(
-    os.tmpdir(),
-    `polarr-compat-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.${outExt}`,
+    opts?.dir || os.tmpdir(),
+    `${PART_PREFIX}${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.${outExt}`,
   );
 
   const code = await new Promise<number>((resolve) => {
@@ -587,6 +665,14 @@ async function encodeTempFile(
       ],
       { stdio: ["ignore", "ignore", "pipe"] },
     );
+    // Bulk pre-encoding must not compete with requests and live playback.
+    if (opts?.background && child.pid) {
+      try {
+        os.setPriority(child.pid, os.constants.priority.PRIORITY_LOW);
+      } catch {
+        /* not permitted — run at normal priority */
+      }
+    }
     const kill = () => killChild(child);
     if (signal?.aborted) {
       kill();

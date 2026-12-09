@@ -379,9 +379,13 @@ async function enqueueHeads(urls, front) {
   while (headQueue.length > MAX_HEADS) headQueue.pop();
   while (headWorkers < HEAD_FETCH_CONCURRENCY && headQueue.length) {
     headWorkers += 1;
-    void headWorker().finally(() => {
-      headWorkers -= 1;
-    });
+    void headWorker()
+      .catch(() => {
+        /* a failed prefetch is not an error worth surfacing */
+      })
+      .finally(() => {
+        headWorkers -= 1;
+      });
   }
 }
 

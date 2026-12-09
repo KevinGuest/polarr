@@ -46,7 +46,7 @@ function isNativeMediaRequest(req: NextRequest): boolean {
 }
 
 function hasAuthCredential(req: NextRequest): boolean {
-  const cookie = req.cookies.get(SESSION_COOKIE_NAME)?.value?.trim();
+  const cookie = req.cookies.get(SESSION_COOKIE_NAME)?.value.trim();
   if (cookie && isSessionTokenShape(cookie)) return true;
   const auth = req.headers.get("authorization");
   if (!auth?.toLowerCase().startsWith("bearer ")) return false;

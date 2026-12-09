@@ -24,6 +24,6 @@ export async function GET(req: Request) {
   });
   return json({
     entries,
-    nextBefore: entries.length ? entries[entries.length - 1]!.id : null,
+    nextBefore: entries.at(-1)?.id ?? null,
   });
 }

@@ -1,17 +1,12 @@
-import {
-  createCipheriv,
-  createDecipheriv,
-  createHash,
-  timingSafeEqual,
-} from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, timingSafeEqual } from "node:crypto";
 
 const VERSION = "v1";
+/** GCM tag length in bytes. Stated explicitly so a truncated tag is rejected. */
+const AUTH_TAG_BYTES = 16;
 
 function secretKey(): Buffer {
   const material =
-    process.env.POLARR_ID_SECRET ||
-    process.env.POLARR_SECRET ||
-    "polarr-local-user-id-scramble";
+    process.env.POLARR_ID_SECRET || process.env.POLARR_SECRET || "polarr-local-user-id-scramble";
   return createHash("sha256").update(material).digest();
 }
 
@@ -27,7 +22,9 @@ export function scrambleUserId(userId: string): string {
     .update(id)
     .digest()
     .subarray(0, 12);
-  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const cipher = createCipheriv("aes-256-gcm", key, iv, {
+    authTagLength: AUTH_TAG_BYTES,
+  });
   const enc = Buffer.concat([cipher.update(id, "utf8"), cipher.final()]);
   const tag = cipher.getAuthTag();
   const packed = Buffer.concat([iv, tag, enc]).toString("base64url");
@@ -54,12 +51,13 @@ export function unscrambleUserId(token: string | null | undefined): string | nul
     const iv = buf.subarray(0, 12);
     const tag = buf.subarray(12, 28);
     const data = buf.subarray(28);
-    const decipher = createDecipheriv("aes-256-gcm", secretKey(), iv);
+    // Without authTagLength Node accepts shorter tags, which weakens the
+    // forgery check on these ids.
+    const decipher = createDecipheriv("aes-256-gcm", secretKey(), iv, {
+      authTagLength: AUTH_TAG_BYTES,
+    });
     decipher.setAuthTag(tag);
-    const id = Buffer.concat([
-      decipher.update(data),
-      decipher.final(),
-    ]).toString("utf8");
+    const id = Buffer.concat([decipher.update(data), decipher.final()]).toString("utf8");
     // Verify IV matches expected for this id (catches tampering + mismatch)
     const expectedIv = createHash("sha256")
       .update(secretKey())

@@ -1036,6 +1036,15 @@ export function prefetchHeads(tracks: readonly (PlayerTrack | null | undefined)[
 }
 
 const NATIVE_HEAD_CURSOR = "polarr-native-head-cursor";
+/**
+ * Newest tracks only. Walking the whole library asked the server for the
+ * start of every track; for each FLAC without an AAC copy that is a complete
+ * ffmpeg encode, three at a time, for as long as the app stayed open — and
+ * the phone only keeps 5000 heads anyway. The newest tracks are also the ones
+ * the server pre-encodes first, so these requests are cheap.
+ */
+const NATIVE_HEAD_SYNC_MAX = 1200;
+const NATIVE_HEAD_SYNC_EVERY_MS = 12 * 60 * 60 * 1000;
 
 /** Page the whole library into the iOS head cache. Resumes from localStorage. */
 async function syncNativeLibraryHeads(quality: string, cancelled: () => boolean) {
@@ -1045,15 +1054,34 @@ async function syncNativeLibraryHeads(quality: string, cancelled: () => boolean)
     const parsed = JSON.parse(localStorage.getItem(NATIVE_HEAD_CURSOR) || "null") as {
       quality?: string;
       offset?: number;
+      doneAt?: number;
     } | null;
-    if (parsed?.quality === quality && Number.isFinite(parsed.offset)) {
-      offset = Math.max(0, Number(parsed.offset));
+    if (parsed?.quality === quality) {
+      // Finished a pass recently: nothing to do until the next window.
+      if (
+        Number.isFinite(parsed.doneAt) &&
+        Date.now() - Number(parsed.doneAt) < NATIVE_HEAD_SYNC_EVERY_MS
+      ) {
+        return;
+      }
+      if (Number.isFinite(parsed.offset)) {
+        offset = Math.max(0, Number(parsed.offset));
+      }
     }
   } catch {
     offset = 0;
   }
+  const finish = () =>
+    localStorage.setItem(
+      NATIVE_HEAD_CURSOR,
+      JSON.stringify({ quality, offset: 0, doneAt: Date.now() }),
+    );
   for (;;) {
     if (cancelled()) return;
+    if (offset >= NATIVE_HEAD_SYNC_MAX) {
+      finish();
+      return;
+    }
     const res = await fetch(`/api/library/ids?offset=${offset}&limit=80`, {
       credentials: "same-origin",
       cache: "no-store",
@@ -1062,17 +1090,18 @@ async function syncNativeLibraryHeads(quality: string, cancelled: () => boolean)
     const data = (await res.json()) as { ids?: string[]; done?: boolean };
     const ids = (data.ids ?? []).filter((id) => isLibraryTrackId(id));
     if (!ids.length) {
-      localStorage.setItem(NATIVE_HEAD_CURSOR, JSON.stringify({ quality, offset: 0 }));
+      finish();
       return;
     }
     prefetchHeads(ids.map((id) => ({ id, title: "", artist: "", album: "" })));
     offset += data.ids?.length ?? ids.length;
-    localStorage.setItem(
-      NATIVE_HEAD_CURSOR,
-      JSON.stringify({ quality, offset: data.done ? 0 : offset }),
-    );
-    if (data.done) return;
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    if (data.done) {
+      finish();
+      return;
+    }
+    localStorage.setItem(NATIVE_HEAD_CURSOR, JSON.stringify({ quality, offset }));
+    // Unhurried: this competes with whatever the user is actually playing.
+    await new Promise((resolve) => setTimeout(resolve, 4000));
   }
 }
 

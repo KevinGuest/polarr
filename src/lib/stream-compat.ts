@@ -240,6 +240,59 @@ export function getCachedCompatM4a(
   return null;
 }
 
+/**
+ * Gate for encodes a request is waiting on.
+ *
+ * Every compat request for a track without a sidecar used to spawn its own
+ * ffmpeg immediately. Clients that prefetch (the iOS head cache asks for the
+ * start of many tracks) could start one per connection with no ceiling, so
+ * the box spent its CPU on tracks nobody had tapped and the one somebody had
+ * tapped queued behind them.
+ *
+ * At most INTERACTIVE_ENCODES run at once. Waiters are served newest first —
+ * a tap is by definition the latest request — and give up their place if
+ * their client disconnects.
+ */
+const INTERACTIVE_ENCODES = Math.max(
+  1,
+  Math.min(4, Number(process.env.POLARR_INTERACTIVE_ENCODES) || 2),
+);
+let interactiveRunning = 0;
+const interactiveWaiters: { start: () => void }[] = [];
+
+function acquireInteractiveSlot(signal?: AbortSignal | null): Promise<boolean> {
+  if (interactiveRunning < INTERACTIVE_ENCODES) {
+    interactiveRunning += 1;
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve) => {
+    const waiter = {
+      start: () => {
+        signal?.removeEventListener("abort", onAbort);
+        interactiveRunning += 1;
+        resolve(true);
+      },
+    };
+    const onAbort = () => {
+      const i = interactiveWaiters.indexOf(waiter);
+      if (i >= 0) interactiveWaiters.splice(i, 1);
+      resolve(false);
+    };
+    if (signal?.aborted) {
+      resolve(false);
+      return;
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+    interactiveWaiters.push(waiter);
+  });
+}
+
+function releaseInteractiveSlot() {
+  interactiveRunning = Math.max(0, interactiveRunning - 1);
+  // Newest waiter first.
+  interactiveWaiters.pop()?.start();
+}
+
 /** De-dupe concurrent encodes of the same output (iOS request + pre-encoder). */
 const inflightEncodes = new Map<string, Promise<{ path: string; size: number } | null>>();
 
@@ -251,7 +304,12 @@ const inflightEncodes = new Map<string, Promise<{ path: string; size: number } |
 export async function ensureCompatM4a(
   filePath: string,
   quality: StreamQuality,
-  opts?: { /** Pre-encoder work: run ffmpeg at low priority. */ background?: boolean },
+  opts?: {
+    /** Pre-encoder work: run ffmpeg at low priority. */
+    background?: boolean;
+    /** The waiting request; lets it leave the queue if the client goes away. */
+    signal?: AbortSignal | null;
+  },
 ): Promise<{ path: string; size: number } | null> {
   const out = compatCachePath(filePath, quality);
   if (!out) return null;
@@ -261,6 +319,29 @@ export async function ensureCompatM4a(
   const existing = inflightEncodes.get(out);
   if (existing) return existing;
 
+  if (!opts?.background) {
+    const granted = await acquireInteractiveSlot(opts?.signal);
+    if (!granted) return null;
+    try {
+      // Someone else may have produced it while this request waited.
+      const ready = getCachedCompatM4a(filePath, quality);
+      if (ready) return ready;
+      const running = inflightEncodes.get(out);
+      if (running) return await running;
+      return await encodeAndStore(filePath, quality, out, opts);
+    } finally {
+      releaseInteractiveSlot();
+    }
+  }
+  return encodeAndStore(filePath, quality, out, opts);
+}
+
+async function encodeAndStore(
+  filePath: string,
+  quality: StreamQuality,
+  out: string,
+  opts?: { background?: boolean },
+): Promise<{ path: string; size: number } | null> {
   const argsTail =
     quality === "lossless"
       ? ["-c:a", "alac", "-movflags", "+faststart", "-f", "ipod"]
@@ -753,7 +834,7 @@ export async function startCompatEncodedDownload(
 ): Promise<Response | null> {
   if (!IOS_TRANSCODE_EXTS.has(ext.toLowerCase())) return null;
 
-  const cached = await ensureCompatM4a(filePath, quality);
+  const cached = await ensureCompatM4a(filePath, quality, { signal });
   if (!cached) return null;
   // Copy to a disposable temp so download cleanup can unlink freely.
   const tmp = path.join(os.tmpdir(), `polarr-dl-${process.pid}-${Date.now()}.m4a`);
@@ -782,7 +863,7 @@ export async function startCompatPlayback(
   req: Request,
 ): Promise<Response | null> {
   if (!IOS_TRANSCODE_EXTS.has(ext.toLowerCase())) return null;
-  const cached = await ensureCompatM4a(filePath, quality);
+  const cached = await ensureCompatM4a(filePath, quality, { signal: req.signal });
   if (cached) {
     return serveCompatRangedFile(req, cached.path, cached.size, "audio/mp4", quality);
   }

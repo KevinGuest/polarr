@@ -4,7 +4,7 @@ import path from "node:path";
 import { dataDir } from "./paths";
 
 /** Keep in sync with Dockerfile ARG YT_DLP_VERSION. */
-export const YT_DLP_VERSION = "2026.07.04";
+export const YT_DLP_VERSION = "2026.12.06";
 
 let cachedYtDlp: string | null | undefined;
 let ensurePromise: Promise<string | null> | null = null;
@@ -37,11 +37,14 @@ function releaseAssetName(): string | null {
 function candidatePaths(): string[] {
   const name = ytDlpLocalName();
   const env = process.env.POLARR_YTDLP_PATH?.trim();
+  // The image's own yt-dlp comes first. A copy auto-downloaded into data/bin
+  // by an older build used to win forever, pinning an install to a stale
+  // yt-dlp (YouTube breaks old ones) and to the slow self-extracting binary.
   return [
     ...(env ? [env] : []),
-    path.join(binDir(), name),
     "/usr/local/bin/yt-dlp",
     "/usr/bin/yt-dlp",
+    path.join(binDir(), name),
   ];
 }
 

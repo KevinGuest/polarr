@@ -6,12 +6,7 @@
  */
 import { spawn } from "node:child_process";
 import { getDb } from "./db";
-import {
-  namesMatch,
-  normalizeArtistName,
-  primaryArtistName,
-  titlesMatch,
-} from "./track-match";
+import { namesMatch, normalizeArtistName, primaryArtistName, titlesMatch } from "./track-match";
 import { ensureYtDlp } from "./tools";
 
 const SEARCH_LIMIT = 5;
@@ -31,8 +26,7 @@ const OFFICIAL_AUDIO_TITLE =
 
 const TOPIC_CHANNEL = /\s-\s*topic$/i;
 
-export const YTM_AUDIO_FORMAT =
-  "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best";
+export const YTM_AUDIO_FORMAT = "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best";
 
 /** Cap concurrent yt-dlp children so multi-user cold resolves don't melt the host. */
 const YTDLP_MAX_CONCURRENT = 4;
@@ -169,11 +163,7 @@ function isOfficialAudioHit(title: string, channel: string): boolean {
  * Topic identity is the channel (“Artist - Topic”), never a title mention
  * like “feat. Drake” on another artist’s Official Audio.
  */
-export function artistAgreement(
-  artist: string,
-  channel: string,
-  videoTitle: string,
-): number {
+export function artistAgreement(artist: string, channel: string, videoTitle: string): number {
   const want = primaryArtistName(artist) || artist.trim();
   if (!want) return 0;
   const chBare = topicArtistName(channel);
@@ -188,11 +178,7 @@ export function artistAgreement(
   const nWant = normalizeArtistName(want).replace(/\s+/g, "");
   const nCh = normalizeArtistName(chBare).replace(/\s+/g, "");
   if (nWant.length >= 3 && nCh.includes(nWant)) return 0.85;
-  if (
-    nCh.length >= 3 &&
-    nWant.includes(nCh) &&
-    nCh.length / Math.max(nWant.length, 1) >= 0.5
-  ) {
+  if (nCh.length >= 3 && nWant.includes(nCh) && nCh.length / Math.max(nWant.length, 1) >= 0.5) {
     return 0.85;
   }
 
@@ -303,9 +289,7 @@ function toCandidate(
   const name = (e.title || e.fulltitle || "").trim();
   const channel = (e.channel || e.uploader || "").trim();
   const durationSec =
-    typeof e.duration === "number" && Number.isFinite(e.duration)
-      ? e.duration
-      : null;
+    typeof e.duration === "number" && Number.isFinite(e.duration) ? e.duration : null;
   const artistAgree = artistAgreement(artist, channel, name);
   const score = scoreYtmCandidate(
     { title: name, channel, durationSec },
@@ -326,10 +310,7 @@ function toCandidate(
   };
 }
 
-async function dumpSearchList(
-  ytDlp: string,
-  querySpec: string,
-): Promise<FlatEntry[]> {
+async function dumpSearchList(ytDlp: string, querySpec: string): Promise<FlatEntry[]> {
   const result = await runYtDlp(
     ytDlp,
     [
@@ -389,8 +370,7 @@ async function singleShotStream(
     .find((l) => l.includes("\t") && /https?:\/\//i.test(l));
   if (!line) return null;
 
-  const [id = "", name = "", channel = "", durationRaw = "", mediaUrl = ""] =
-    line.split("\t");
+  const [id = "", name = "", channel = "", durationRaw = "", mediaUrl = ""] = line.split("\t");
   if (!id || !/^https?:\/\//i.test(mediaUrl)) return null;
 
   const durationSec = Number(durationRaw);
@@ -419,9 +399,7 @@ async function singleShotStream(
 
 function strongEnough(hit: YtmCandidate): boolean {
   return (
-    hit.artistAgree >= 0.55 &&
-    hit.score >= 70 &&
-    (hit.isOfficialAudio || hit.artistAgree >= 0.75)
+    hit.artistAgree >= 0.55 && hit.score >= 70 && (hit.isOfficialAudio || hit.artistAgree >= 0.75)
   );
 }
 
@@ -458,24 +436,23 @@ function readYtmMatchCache(key: string): { videoId: string; pageUrl: string } | 
          FROM ytm_match_cache WHERE query_key = ?`,
       )
       .get(key) as
-      | { videoId: string | null; pageUrl: string | null; expiresAt: number }
-      | undefined;
+      { videoId: string | null; pageUrl: string | null; expiresAt: number } | undefined;
     if (!row) return undefined;
     if (row.expiresAt <= Date.now()) {
       getDb().prepare(`DELETE FROM ytm_match_cache WHERE query_key = ?`).run(key);
       return undefined;
     }
     if (!row.videoId) return null;
-    return { videoId: row.videoId, pageUrl: row.pageUrl || `https://www.youtube.com/watch?v=${row.videoId}` };
+    return {
+      videoId: row.videoId,
+      pageUrl: row.pageUrl || `https://www.youtube.com/watch?v=${row.videoId}`,
+    };
   } catch {
     return undefined;
   }
 }
 
-function writeYtmMatchCache(
-  key: string,
-  hit: { videoId: string; pageUrl: string } | null,
-) {
+function writeYtmMatchCache(key: string, hit: { videoId: string; pageUrl: string } | null) {
   try {
     ensureYtmMatchTable();
     getDb()
@@ -498,10 +475,7 @@ function writeYtmMatchCache(
   }
 }
 
-function pickBest(
-  hits: YtmCandidate[],
-  wantTitle: string,
-): YtmCandidate | null {
+function pickBest(hits: YtmCandidate[], wantTitle: string): YtmCandidate | null {
   if (!hits.length) return null;
 
   // Artist gate — never return another artist’s Official Audio / Topic
@@ -548,9 +522,7 @@ export async function matchYtmAudio(input: {
   const artist = primaryArtistName(input.artist || "") || (input.artist || "").trim();
   const title = (input.title || "").trim();
   const base =
-    `${artist} ${title}`.trim() ||
-    (input.query || "").trim() ||
-    `${artist} ${title}`.trim();
+    `${artist} ${title}`.trim() || (input.query || "").trim() || `${artist} ${title}`.trim();
   if (!base || !artist || !title) return null;
 
   const cacheKey = ytmMatchKey(artist, title);
@@ -571,30 +543,16 @@ export async function matchYtmAudio(input: {
 
   // One-shot metadata (same process as stream resolve, keeps caches warm)
   for (const q of [`"${artist}" "${title}" official audio`, base]) {
-    const shot = await singleShotStream(
-      ytDlp,
-      q,
-      artist,
-      title,
-      input.expectedDurationSec,
-    );
+    const shot = await singleShotStream(ytDlp, q, artist, title, input.expectedDurationSec);
     if (!shot) continue;
     writeYtmMatchCache(cacheKey, {
       videoId: shot.candidate.videoId,
-      pageUrl:
-        shot.candidate.url ||
-        `https://www.youtube.com/watch?v=${shot.candidate.videoId}`,
+      pageUrl: shot.candidate.url || `https://www.youtube.com/watch?v=${shot.candidate.videoId}`,
     });
     return shot.candidate;
   }
 
-  const best = await flatSearchBest(
-    ytDlp,
-    artist,
-    title,
-    base,
-    input.expectedDurationSec,
-  );
+  const best = await flatSearchBest(ytDlp, artist, title, base, input.expectedDurationSec);
   if (best) {
     writeYtmMatchCache(cacheKey, {
       videoId: best.videoId,
@@ -654,9 +612,7 @@ async function flatSearchBest(
 }
 
 /** Progressive media URL for live streaming (may expire). */
-export async function resolveYtmMediaUrl(
-  pageOrIdUrl: string,
-): Promise<string | null> {
+export async function resolveYtmMediaUrl(pageOrIdUrl: string): Promise<string | null> {
   const ytDlp = await ensureYtDlp();
   if (!ytDlp) return null;
 
@@ -701,9 +657,7 @@ export async function resolveYtmStreamRemote(input: {
   const artist = primaryArtistName(input.artist || "") || (input.artist || "").trim();
   const title = (input.title || "").trim();
   const base =
-    `${artist} ${title}`.trim() ||
-    (input.query || "").trim() ||
-    `${artist} ${title}`.trim();
+    `${artist} ${title}`.trim() || (input.query || "").trim() || `${artist} ${title}`.trim();
   if (!base || !artist || !title) return null;
 
   const cacheKey = ytmMatchKey(artist, title);
@@ -713,14 +667,26 @@ export async function resolveYtmStreamRemote(input: {
     return resolveYtmMediaUrl(cached.pageUrl);
   }
 
-  // 1) One-shot official audio (search + stream URL in a single process)
-  const officialShot = await singleShotStream(
+  // 1) + 2) Both one-shots start together. They used to run back to back, so
+  // whenever the "official audio" query missed (common: no Topic upload, or a
+  // format error) the user waited a whole second yt-dlp run — about 5 s — for
+  // the plain query. The official result still wins when it succeeds.
+  const officialPending = singleShotStream(
     ytDlp,
     `"${artist}" "${title}" official audio`,
     artist,
     title,
     input.expectedDurationSec,
   );
+  const plainPending = singleShotStream(
+    ytDlp,
+    base,
+    artist,
+    title,
+    input.expectedDurationSec,
+  ).catch(() => null);
+
+  const officialShot = await officialPending.catch(() => null);
   if (officialShot) {
     writeYtmMatchCache(cacheKey, {
       videoId: officialShot.candidate.videoId,
@@ -731,32 +697,18 @@ export async function resolveYtmStreamRemote(input: {
     return officialShot.mediaUrl;
   }
 
-  // 2) One-shot plain query
-  const plainShot = await singleShotStream(
-    ytDlp,
-    base,
-    artist,
-    title,
-    input.expectedDurationSec,
-  );
+  const plainShot = await plainPending;
   if (plainShot) {
     writeYtmMatchCache(cacheKey, {
       videoId: plainShot.candidate.videoId,
       pageUrl:
-        plainShot.candidate.url ||
-        `https://www.youtube.com/watch?v=${plainShot.candidate.videoId}`,
+        plainShot.candidate.url || `https://www.youtube.com/watch?v=${plainShot.candidate.videoId}`,
     });
     return plainShot.mediaUrl;
   }
 
   // 3) Flat-search race, then one -g (no second one-shot pass)
-  const best = await flatSearchBest(
-    ytDlp,
-    artist,
-    title,
-    base,
-    input.expectedDurationSec,
-  );
+  const best = await flatSearchBest(ytDlp, artist, title, base, input.expectedDurationSec);
   if (!best) {
     writeYtmMatchCache(cacheKey, null);
     return null;

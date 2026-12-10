@@ -52,19 +52,33 @@ ENV NODE_ENV=production \
     POLARR_DOWNLOADS_DIR=/music/downloads
 
 # Pin yt-dlp so this layer stays cacheable across builds.
-# Use arch-specific standalone binaries (zipapp needs Python, which we skip).
-ARG YT_DLP_VERSION=2026.07.04
+# Use the arch-specific *unpacked* build (the .zip): the single-file binary
+# unpacks itself into /tmp on every launch, about 2 s before any work starts,
+# and every YouTube lookup is one or more launches. The zipapp needs Python,
+# which we skip. Checksums are from the release's SHA2-256SUMS.
+ARG YT_DLP_VERSION=2026.12.06
+ARG YT_DLP_SHA256_AMD64=a8ecb0d968723bfadfe7df1f68153ac9e95f61beec5382b0f5059081b66969f3
+ARG YT_DLP_SHA256_ARM64=8e6009b3e511786531c1a34d33f8d6e0b77ac2821a2d345a5052010e6de1d71b
 ARG TARGETARCH
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg gosu \
+  && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg gosu unzip \
   && case "${TARGETARCH}" in \
-       amd64) YT_ASSET=yt-dlp_linux ;; \
-       arm64) YT_ASSET=yt-dlp_linux_aarch64 ;; \
+       amd64) YT_ASSET=yt-dlp_linux.zip; YT_SHA256="${YT_DLP_SHA256_AMD64}" ;; \
+       arm64) YT_ASSET=yt-dlp_linux_aarch64.zip; YT_SHA256="${YT_DLP_SHA256_ARM64}" ;; \
        *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
      esac \
   && curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/download/${YT_DLP_VERSION}/${YT_ASSET}" \
-       -o /usr/local/bin/yt-dlp \
+       -o /tmp/yt-dlp.zip \
+  && echo "${YT_SHA256}  /tmp/yt-dlp.zip" | sha256sum -c - \
+  && mkdir -p /opt/yt-dlp \
+  && unzip -q /tmp/yt-dlp.zip -d /opt/yt-dlp \
+  && rm /tmp/yt-dlp.zip \
+  && YT_BIN="$(find /opt/yt-dlp -maxdepth 1 -type f -name 'yt-dlp*' | head -n 1)" \
+  && test -n "${YT_BIN}" \
+  && chmod -R a+rX /opt/yt-dlp \
+  && chmod a+rx "${YT_BIN}" \
+  && printf '#!/bin/sh\nexec "%s" "$@"\n' "${YT_BIN}" > /usr/local/bin/yt-dlp \
   && chmod a+rx /usr/local/bin/yt-dlp \
   && /usr/local/bin/yt-dlp --version \
   && which ffmpeg \

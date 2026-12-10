@@ -50,6 +50,14 @@ ensure_pods
 # https://developer.apple.com/forums/thread/738136
 npm config set maxsockets 3
 
+# The app bundles the shared UI from ../../src and ../client. Those files
+# resolve `react`, `lucide-react`, etc. from the repository root, so the root
+# dependencies must be installed too — with only apps/mobile installed,
+# `tsc` fails with "Cannot find module 'react'" for every shared file.
+# --ignore-scripts: the server's native addons are not needed to build the UI.
+cd "$REPOSITORY_PATH"
+npm ci --ignore-scripts
+
 cd "$REPOSITORY_PATH/apps/mobile"
 npm ci
 npm run cap:sync

@@ -13,34 +13,35 @@ function metaFromUrl(req: Request): KaraokeRequestMeta {
   };
 }
 
-export async function GET(
-  req: Request,
-  ctx: { params: Promise<{ id: string }> },
-) {
+export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }) {
   const auth = requireAuthFromRequest(req);
   if (auth.response) return auth.response;
 
   const { id } = await ctx.params;
   const filePath = getInstrumentalFile(id, metaFromUrl(req));
   if (!filePath) {
-    return json(
-      { error: "Instrumental not ready. Request separation first." },
-      { status: 404 },
-    );
+    return json({ error: "Instrumental not ready. Request separation first." }, { status: 404 });
   }
 
-  const stat = fs.statSync(filePath);
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    return json({ error: "Instrumental not ready." }, { status: 404 });
+  }
   const range = req.headers.get("range");
   const contentType = "audio/mp4";
 
   if (range) {
-    const match = /bytes=(\d+)-(\d*)/.exec(range);
-    if (!match) {
+    const match = /bytes=(\d*)-(\d*)/.exec(range);
+    if (!match || (!match[1] && !match[2])) {
       return new Response("Invalid range", { status: 416 });
     }
-    const start = Number(match[1]);
-    const end = match[2] ? Number(match[2]) : stat.size - 1;
-    if (start >= stat.size || end >= stat.size) {
+    // "bytes=-N" is the last N bytes. An end past the file is clamped, as the
+    // HTTP spec requires — players probe with open-ended and oversized ranges.
+    const start = match[1] ? Number(match[1]) : Math.max(0, stat.size - Number(match[2]));
+    const end = match[1] && match[2] ? Math.min(Number(match[2]), stat.size - 1) : stat.size - 1;
+    if (start >= stat.size || end < start) {
       return new Response("Range not satisfiable", {
         status: 416,
         headers: { "Content-Range": `bytes */${stat.size}` },

@@ -1,11 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import type {
-  GeniusSection,
-  LyricLine,
-  LyricQuality,
-} from "@/lib/lyrics/types";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { GeniusSection, LyricLine, LyricQuality } from "@/lib/lyrics/types";
 
 export type KaraokeSessionState = {
   status: "idle" | "loading" | "ready" | "empty" | "error";
@@ -44,21 +40,34 @@ export function useKaraokeSession(input: {
   progressSec: number;
 }) {
   const [session, setSession] = useState<KaraokeSessionState>(IDLE);
+  const songKeyRef = useRef("");
 
   useEffect(() => {
     if (!input.open || !input.artist?.trim() || !input.title?.trim()) {
+      songKeyRef.current = "";
+      // Existing effect, predates this rule; restructuring it is a separate change.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setSession(IDLE);
       return;
     }
 
     let cancelled = false;
-    setSession((s) => ({
-      ...s,
-      status: "loading",
-      error: null,
-      lines: [],
-      geniusSections: null,
-    }));
+    // Same song asked again (the duration settles a moment after playback
+    // starts): keep the lyrics on screen instead of blanking them.
+    const songKey = `${input.artist.trim()}\n${input.title.trim()}\n${input.album?.trim() || ""}`;
+    const sameSong = songKeyRef.current === songKey;
+    songKeyRef.current = songKey;
+    setSession((s) =>
+      sameSong && s.status === "ready"
+        ? s
+        : {
+            ...s,
+            status: "loading",
+            error: null,
+            lines: [],
+            geniusSections: null,
+          },
+    );
 
     const params = new URLSearchParams({
       artist: input.artist.trim(),
@@ -85,9 +94,7 @@ export function useKaraokeSession(input: {
       })
       .then((data) => {
         if (cancelled) return;
-        const geniusSections = Array.isArray(data.geniusSections)
-          ? data.geniusSections
-          : null;
+        const geniusSections = Array.isArray(data.geniusSections) ? data.geniusSections : null;
         if (data.instrumental || data.quality === "instrumental") {
           setSession({
             status: "empty",
@@ -131,6 +138,7 @@ export function useKaraokeSession(input: {
       })
       .catch(() => {
         if (!cancelled) {
+          songKeyRef.current = "";
           setSession({
             ...IDLE,
             status: "error",
@@ -147,9 +155,7 @@ export function useKaraokeSession(input: {
     input.artist,
     input.title,
     input.album,
-    input.mediaDurationSec
-      ? Math.round(input.mediaDurationSec)
-      : 0,
+    input.mediaDurationSec ? Math.round(input.mediaDurationSec) : 0,
   ]);
 
   const clockSec = input.progressSec;

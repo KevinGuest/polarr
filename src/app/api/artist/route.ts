@@ -1,8 +1,7 @@
 import { json, requireAuth } from "@/lib/api";
-import {
-  fetchArtistPopularTracks,
-  hydratePopularWithLibrary,
-} from "@/lib/artist-popularity";
+import { deslug, slugify } from "@/lib/album-ref";
+import { findLibraryArtistBySlug } from "@/lib/db";
+import { fetchArtistPopularTracks, hydratePopularWithLibrary } from "@/lib/artist-popularity";
 import { buildArtistCatalog } from "@/lib/artist-catalog";
 import { resolveArtistPortrait } from "@/lib/artist-portrait";
 import {
@@ -17,11 +16,7 @@ import { formatTrackArtistLine } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 
-function artistMatches(
-  album: LidarrAlbum,
-  key: string,
-  foreignArtistId?: string,
-): boolean {
+function artistMatches(album: LidarrAlbum, key: string, foreignArtistId?: string): boolean {
   if (
     foreignArtistId &&
     album.artist?.foreignArtistId &&
@@ -40,17 +35,13 @@ async function lookupDiscography(
   artist: string,
   foreignArtistId?: string,
 ): Promise<LidarrAlbum[]> {
-  const term = foreignArtistId
-    ? `lidarr:${foreignArtistId}`
-    : artist;
+  const term = foreignArtistId ? `lidarr:${foreignArtistId}` : artist;
   let hits = await client.searchAlbums(term).catch(() => [] as LidarrAlbum[]);
   if (hits.length === 0 && foreignArtistId) {
     hits = await client.searchAlbums(artist).catch(() => [] as LidarrAlbum[]);
   }
   const key = artist.trim().toLowerCase();
-  const filtered = hits.filter((a) =>
-    artistMatches(a, key, foreignArtistId),
-  );
+  const filtered = hits.filter((a) => artistMatches(a, key, foreignArtistId));
   // Dedup by foreign id / title
   const seen = new Set<string>();
   const out: LidarrAlbum[] = [];
@@ -65,15 +56,45 @@ async function lookupDiscography(
   return out;
 }
 
+/** Real artist behind a URL slug: Lidarr first, then local files. */
+async function resolveArtistSlug(
+  slug: string,
+): Promise<{ name: string; foreignArtistId?: string } | null> {
+  const client = LidarrClient.fromSettings();
+  if (client) {
+    const artists = await client.listArtists().catch(() => []);
+    for (const a of artists) {
+      const name = (a.artistName || "").trim();
+      if (name && slugify(name) === slug) {
+        return { name, foreignArtistId: a.foreignArtistId || undefined };
+      }
+    }
+  }
+  const local = findLibraryArtistBySlug(slug, slugify);
+  return local ? { name: local } : null;
+}
+
 export async function GET(req: Request) {
   const auth = await requireAuth();
   if (auth.response) return auth.response;
 
   const url = new URL(req.url);
-  const artist = (url.searchParams.get("name") || "").trim();
-  const foreignFromQuery = (
-    url.searchParams.get("foreignArtistId") || ""
-  ).trim();
+  let artist = (url.searchParams.get("name") || "").trim();
+  let foreignFromQuery = (url.searchParams.get("foreignArtistId") || "").trim();
+  // Clean links (/artist/{slug}) only carry a slug: swap the guessed words for
+  // the real name (and id) when Lidarr or the local library knows the artist.
+  const artistSlug = slugify(url.searchParams.get("artistSlug") || "");
+  if (artistSlug) {
+    const known = await resolveArtistSlug(artistSlug);
+    if (known) {
+      artist = known.name;
+      if (!foreignFromQuery && known.foreignArtistId) {
+        foreignFromQuery = known.foreignArtistId;
+      }
+    } else if (!artist) {
+      artist = deslug(artistSlug);
+    }
+  }
   const imageHint = (url.searchParams.get("image") || "").trim();
   if (!artist) return json({ error: "name required" }, { status: 400 });
 
@@ -88,11 +109,7 @@ export async function GET(req: Request) {
       client.listArtists().catch(() => []),
     ]);
     const match = artists.find((a) => {
-      if (
-        foreignArtistId &&
-        a.foreignArtistId &&
-        a.foreignArtistId === foreignArtistId
-      ) {
+      if (foreignArtistId && a.foreignArtistId && a.foreignArtistId === foreignArtistId) {
         return true;
       }
       return (a.artistName || "").trim().toLowerCase() === key;
@@ -106,35 +123,23 @@ export async function GET(req: Request) {
     });
 
     // Always browse full discography via lookup; never request/monitor.
-    const lookedUp = await lookupDiscography(
-      client,
-      artist,
-      foreignArtistId,
-    );
+    const lookedUp = await lookupDiscography(client, artist, foreignArtistId);
     const byKey = new Map<string, LidarrAlbum>();
     for (const a of lookedUp) {
-      const id =
-        (a.foreignAlbumId || "").toLowerCase() ||
-        `${(a.title || "").toLowerCase()}`;
+      const id = (a.foreignAlbumId || "").toLowerCase() || `${(a.title || "").toLowerCase()}`;
       if (id) byKey.set(id, a);
     }
     for (const a of libraryAlbums) {
-      const id =
-        (a.foreignAlbumId || "").toLowerCase() ||
-        `${(a.title || "").toLowerCase()}`;
+      const id = (a.foreignAlbumId || "").toLowerCase() || `${(a.title || "").toLowerCase()}`;
       if (id) byKey.set(id, a); // library wins (real ids, stats)
     }
     lidarrAlbums = [...byKey.values()];
 
     // Prefer canonical MBID from artist lookup when missing
     if (!match && !foreignArtistId) {
-      const artistHits = await client
-        .searchArtists(artist)
-        .catch(() => []);
+      const artistHits = await client.searchArtists(artist).catch(() => []);
       const best =
-        artistHits.find(
-          (a) => (a.artistName || "").trim().toLowerCase() === key,
-        ) || artistHits[0];
+        artistHits.find((a) => (a.artistName || "").trim().toLowerCase() === key) || artistHits[0];
       if (best?.foreignArtistId) foreignArtistId = best.foreignArtistId;
     }
   }
@@ -151,19 +156,13 @@ export async function GET(req: Request) {
   let artistImage =
     fresh ||
     imageHint ||
-    (foreignArtistId
-      ? artistCovers.get(`mbid:${foreignArtistId}`)
-      : null) ||
+    (foreignArtistId ? artistCovers.get(`mbid:${foreignArtistId}`) : null) ||
     artistCovers.get(artistCoverKey(artist)) ||
     null;
 
   if (!artistImage && client && foreignArtistId) {
-    const artistHits = await client
-      .searchArtists(`lidarr:${foreignArtistId}`)
-      .catch(() => []);
-    const hit =
-      artistHits.find((a) => a.foreignArtistId === foreignArtistId) ||
-      artistHits[0];
+    const artistHits = await client.searchArtists(`lidarr:${foreignArtistId}`).catch(() => []);
+    const hit = artistHits.find((a) => a.foreignArtistId === foreignArtistId) || artistHits[0];
     artistImage = coverFrom(hit?.images) || artistImage;
   }
 
@@ -220,12 +219,9 @@ export async function GET(req: Request) {
 
   const tiles = catalog.tiles.map((tile) => {
     if (tile.kind === "album") {
-      const sample = catalog.tracks.find(
-        (t) => (t.album || "").trim() === tile.album,
-      );
+      const sample = catalog.tracks.find((t) => (t.album || "").trim() === tile.album);
       const img =
-        (tile.image &&
-        (/^https?:\/\//i.test(tile.image) || tile.image.startsWith("/api/"))
+        (tile.image && (/^https?:\/\//i.test(tile.image) || tile.image.startsWith("/api/"))
           ? tile.image
           : sample
             ? coverById.get(sample.id)
@@ -233,8 +229,7 @@ export async function GET(req: Request) {
       return { ...tile, image: img };
     }
     const img =
-      (tile.image &&
-      (/^https?:\/\//i.test(tile.image) || tile.image.startsWith("/api/"))
+      (tile.image && (/^https?:\/\//i.test(tile.image) || tile.image.startsWith("/api/"))
         ? tile.image
         : coverById.get(tile.trackId)) || tile.image;
     return { ...tile, image: img, coverPath: img };
@@ -244,9 +239,7 @@ export async function GET(req: Request) {
     artist,
     foreignArtistId: foreignArtistId || null,
     image:
-      (catalog.image &&
-      (/^https?:\/\//i.test(catalog.image) ||
-        catalog.image.startsWith("/api/"))
+      (catalog.image && (/^https?:\/\//i.test(catalog.image) || catalog.image.startsWith("/api/"))
         ? catalog.image
         : coverById.get(catalog.tracks[0]?.id || "")) || catalog.image,
     albums: catalog.albums.map((tile) => {
@@ -269,9 +262,7 @@ export async function GET(req: Request) {
       album: t.album,
       duration: t.duration,
       coverPath:
-        (t.coverPath && /^https?:\/\//i.test(t.coverPath)
-          ? t.coverPath
-          : null) ||
+        (t.coverPath && /^https?:\/\//i.test(t.coverPath) ? t.coverPath : null) ||
         coverById.get(t.id) ||
         t.coverPath,
       source: t.source,

@@ -1,18 +1,10 @@
 "use client";
 
+import { artistHref } from "@/lib/artist-ref";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import {
-  ArrowLeft,
-  ArrowUpLeft,
-  Check,
-  CirclePlus,
-  Play,
-  Search,
-  Loader2,
-  X,
-} from "lucide-react";
+import { ArrowLeft, ArrowUpLeft, Check, CirclePlus, Play, Search, Loader2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { CoverArt } from "@/components/cover-art";
 import { ExplicitBadge } from "@/components/explicit-badge";
@@ -116,10 +108,11 @@ function albumPageHref(hit: CatalogAlbum) {
 }
 
 function artistPageHref(hit: CatalogArtist) {
-  const qs = new URLSearchParams({ name: hit.name });
-  if (hit.foreignArtistId) qs.set("foreignArtistId", hit.foreignArtistId);
-  if (hit.image) qs.set("image", hit.image);
-  return `/artist?${qs.toString()}`;
+  return artistHref({
+    name: hit.name,
+    foreignArtistId: hit.foreignArtistId || undefined,
+    image: hit.image || undefined,
+  });
 }
 
 function partitionArtistTracks(tracks: CatalogTrack[], artistName: string) {
@@ -136,12 +129,7 @@ function partitionArtistTracks(tracks: CatalogTrack[], artistName: string) {
 }
 
 function parseFilter(raw: string | null): SearchFilter {
-  if (
-    raw === "songs" ||
-    raw === "artists" ||
-    raw === "albums" ||
-    raw === "profiles"
-  ) {
+  if (raw === "songs" || raw === "artists" || raw === "albums" || raw === "profiles") {
     return raw;
   }
   return "all";
@@ -167,8 +155,7 @@ export function SearchClient() {
   const q = searchParams.get("q") || "";
   const view = searchParams.get("view");
   const filter = parseFilter(searchParams.get("filter"));
-  const scope: SearchScope =
-    searchParams.get("scope") === "library" ? "library" : "polarr";
+  const scope: SearchScope = searchParams.get("scope") === "library" ? "library" : "polarr";
   const [tracks, setTracks] = useState<CatalogTrack[]>([]);
   const [albums, setAlbums] = useState<CatalogAlbum[]>([]);
   const [artists, setArtists] = useState<CatalogArtist[]>([]);
@@ -217,10 +204,7 @@ export function SearchClient() {
   }
   const [recentVersion, setRecentVersion] = useState(0);
 
-  const recentItems = useMemo(
-    () => readRecentPlayedTracks(),
-    [recentVersion, q],
-  );
+  const recentItems = useMemo(() => readRecentPlayedTracks(), [recentVersion, q]);
 
   function bumpRecent() {
     setRecentVersion((v) => v + 1);
@@ -245,6 +229,8 @@ export function SearchClient() {
   useEffect(() => {
     const term = q.trim();
     if (!term) {
+      // Existing effect, predates this rule; restructuring it is a separate change.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setTracks([]);
       setAlbums([]);
       setArtists([]);
@@ -284,11 +270,7 @@ export function SearchClient() {
           (data.profiles?.length || 0) >
         0;
       setCatalogError(
-        hasHits
-          ? null
-          : isFull
-            ? data.lidarrError || "No matches — try another spelling."
-            : null,
+        hasHits ? null : isFull ? data.lidarrError || "No matches — try another spelling." : null,
       );
       if (!isFull) {
         setLoading(false);
@@ -305,18 +287,12 @@ export function SearchClient() {
         applySearch({ tracks: cached }, false);
       }
 
-      void fetch(
-        `/api/search?q=${encodeURIComponent(term)}&library=1`,
-        { cache: "no-store" },
-      )
+      void fetch(`/api/search?q=${encodeURIComponent(term)}&library=1`, { cache: "no-store" })
         .then(async (r) => (r.ok ? r.json() : null))
         .then((data) => {
           if (!data) return;
           // Don't clobber a warm local cache paint with an empty network miss.
-          if (
-            !(data.tracks?.length) &&
-            searchCachedLibraryTracks(term, 1).length > 0
-          ) {
+          if (!data.tracks?.length && searchCachedLibraryTracks(term, 1).length > 0) {
             return;
           }
           applySearch(data, false);
@@ -335,9 +311,7 @@ export function SearchClient() {
         .then((data) => applySearch(data, true))
         .catch((err) => {
           if (cancelled || gotFull) return;
-          setCatalogError(
-            err instanceof Error ? err.message : "Search failed",
-          );
+          setCatalogError(err instanceof Error ? err.message : "Search failed");
           setLoading(false);
           setCatalogPending(false);
         });
@@ -390,15 +364,11 @@ export function SearchClient() {
     const term = q.trim();
     if (!term) return null;
 
-    const exactArtist = scopedArtists.find((a) =>
-      artistNameMatchesQuery(a.name, term),
-    );
+    const exactArtist = scopedArtists.find((a) => artistNameMatchesQuery(a.name, term));
     if (exactArtist) return { kind: "artist", hit: exactArtist };
 
     const termLower = term.toLowerCase();
-    const exactTrack = scopedTracks.find(
-      (t) => t.title.trim().toLowerCase() === termLower,
-    );
+    const exactTrack = scopedTracks.find((t) => t.title.trim().toLowerCase() === termLower);
     if (exactTrack) return { kind: "track", hit: exactTrack };
 
     const prefixTrack = scopedTracks.find((t) =>
@@ -729,14 +699,12 @@ export function SearchClient() {
     );
   }
 
-  function renderPlayControl(
-    opts: {
-      busy: boolean;
-      onPlay: () => void;
-      label: string;
-      size?: "md" | "lg";
-    },
-  ) {
+  function renderPlayControl(opts: {
+    busy: boolean;
+    onPlay: () => void;
+    label: string;
+    size?: "md" | "lg";
+  }) {
     const sizeClass = opts.size === "lg" ? "size-12" : "size-10";
     const iconClass = opts.size === "lg" ? "size-5" : "size-4";
     return (
@@ -757,10 +725,7 @@ export function SearchClient() {
         {opts.busy ? (
           <Loader2 className={cn(iconClass, "animate-spin")} aria-hidden />
         ) : (
-          <Play
-            className={cn(iconClass, "translate-x-0.5")}
-            fill="currentColor"
-          />
+          <Play className={cn(iconClass, "translate-x-0.5")} fill="currentColor" />
         )}
       </button>
     );
@@ -810,9 +775,7 @@ export function SearchClient() {
             />
           </button>
           <div className="min-w-0 flex-1">
-            <div className={cn("truncate text-foreground", titleClass)}>
-              {hit.title}
-            </div>
+            <div className={cn("truncate text-foreground", titleClass)}>{hit.title}</div>
             <div className="mt-1 flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
               {explicit ? <ExplicitBadge /> : null}
               <span className="truncate">Song · {artistLine}</span>
@@ -829,9 +792,7 @@ export function SearchClient() {
               onPolarr={Boolean(hit.onPolarr)}
               alreadyInLibrary={Boolean(hit.onPolarr || hit.localTrackId)}
               onDownload={
-                hit.onPolarr || hit.localTrackId
-                  ? undefined
-                  : () => void playCatalogTrack(hit)
+                hit.onPolarr || hit.localTrackId ? undefined : () => void playCatalogTrack(hit)
               }
               onSavedChange={bumpRecent}
               size="sm"
@@ -857,11 +818,7 @@ export function SearchClient() {
           key={`top:${mixedRowKey(row)}`}
           className="flex min-w-0 items-center gap-4 rounded-xl bg-muted/40 p-3 sm:gap-5 sm:p-4"
         >
-          <button
-            type="button"
-            onClick={() => navigateTo(href)}
-            className="shrink-0 text-left"
-          >
+          <button type="button" onClick={() => navigateTo(href)} className="shrink-0 text-left">
             <CoverArt
               seed={hit.title}
               image={hit.image}
@@ -874,12 +831,8 @@ export function SearchClient() {
             onClick={() => navigateTo(href)}
             className="min-w-0 flex-1 text-left"
           >
-            <div className={cn("truncate text-foreground", titleClass)}>
-              {hit.title}
-            </div>
-            <div className="mt-1 truncate text-sm text-muted-foreground">
-              Album · {hit.artist}
-            </div>
+            <div className={cn("truncate text-foreground", titleClass)}>{hit.title}</div>
+            <div className="mt-1 truncate text-sm text-muted-foreground">Album · {hit.artist}</div>
           </button>
           <div className="flex shrink-0 items-center gap-2 sm:gap-3">
             {renderPlayControl({
@@ -896,36 +849,22 @@ export function SearchClient() {
     const hit = row.hit;
     const href = artistPageHref(hit);
     const ownTracks = partitionArtistTracks(scopedTracks, hit.name).own;
-    const playing = ownTracks[0]
-      ? coverLoading("track", ownTracks[0].id)
-      : false;
+    const playing = ownTracks[0] ? coverLoading("track", ownTracks[0].id) : false;
     return (
       <div
         key={`top:${mixedRowKey(row)}`}
         className="flex min-w-0 items-center gap-4 rounded-xl bg-muted/40 p-3 sm:gap-5 sm:p-4"
       >
-        <button
-          type="button"
-          onClick={() => navigateTo(href)}
-          className="shrink-0 text-left"
-        >
+        <button type="button" onClick={() => navigateTo(href)} className="shrink-0 text-left">
           <CoverArt
             seed={hit.name}
             image={hit.image}
             className={cn(artSize, "rounded-full shadow-md")}
           />
         </button>
-        <button
-          type="button"
-          onClick={() => navigateTo(href)}
-          className="min-w-0 flex-1 text-left"
-        >
-          <div className={cn("truncate text-foreground", titleClass)}>
-            {hit.name}
-          </div>
-          <div className="mt-1 truncate text-sm text-muted-foreground">
-            Artist
-          </div>
+        <button type="button" onClick={() => navigateTo(href)} className="min-w-0 flex-1 text-left">
+          <div className={cn("truncate text-foreground", titleClass)}>{hit.name}</div>
+          <div className="mt-1 truncate text-sm text-muted-foreground">Artist</div>
         </button>
         {ownTracks.length > 0 ? (
           <div className="flex shrink-0 items-center gap-2 sm:gap-3">
@@ -941,10 +880,7 @@ export function SearchClient() {
     );
   }
 
-  function renderResultRow(
-    row: MixedRow,
-    opts?: { mobile?: boolean; showRemove?: string },
-  ) {
+  function renderResultRow(row: MixedRow, opts?: { mobile?: boolean; showRemove?: string }) {
     const mobile = Boolean(opts?.mobile);
     const pad = mobile ? "py-2.5" : "px-2 py-2.5 sm:px-3";
     const thumb = "size-12 shrink-0";
@@ -960,11 +896,7 @@ export function SearchClient() {
               onClick={() => navigateTo(href)}
               className="flex min-w-0 flex-1 items-center gap-3 text-left"
             >
-              <CoverArt
-                seed={hit.title}
-                image={hit.image}
-                className={cn(thumb, "rounded-md")}
-              />
+              <CoverArt seed={hit.title} image={hit.image} className={cn(thumb, "rounded-md")} />
               <div className="min-w-0 flex-1">
                 <div className="truncate font-medium">{hit.title}</div>
                 <div className="truncate text-sm text-muted-foreground">
@@ -988,9 +920,7 @@ export function SearchClient() {
                 />
               </div>
             )}
-            {opts?.showRemove
-              ? renderMobileRemoveButton(opts.showRemove)
-              : null}
+            {opts?.showRemove ? renderMobileRemoveButton(opts.showRemove) : null}
           </div>
         </li>
       );
@@ -1010,21 +940,13 @@ export function SearchClient() {
               !mobile && "rounded-md",
             )}
           >
-            <CoverArt
-              seed={hit.name}
-              image={hit.image}
-              className={cn(thumb, "rounded-full")}
-            />
+            <CoverArt seed={hit.name} image={hit.image} className={cn(thumb, "rounded-full")} />
             <div className="min-w-0 flex-1">
               <div className="truncate font-medium">{hit.name}</div>
-              <div className="truncate text-sm text-muted-foreground">
-                Artist
-              </div>
+              <div className="truncate text-sm text-muted-foreground">Artist</div>
             </div>
             <CategoryBadge label="Artist" />
-            {opts?.showRemove
-              ? renderMobileRemoveButton(opts.showRemove)
-              : null}
+            {opts?.showRemove ? renderMobileRemoveButton(opts.showRemove) : null}
           </button>
         </li>
       );
@@ -1078,9 +1000,7 @@ export function SearchClient() {
                 onPolarr={Boolean(hit.onPolarr)}
                 inLibrary={Boolean(hit.onPolarr || hit.localTrackId)}
                 onDownload={
-                  hit.onPolarr || hit.localTrackId
-                    ? undefined
-                    : () => void playCatalogTrack(hit)
+                  hit.onPolarr || hit.localTrackId ? undefined : () => void playCatalogTrack(hit)
                 }
                 onChanged={bumpRecent}
               />
@@ -1095,9 +1015,7 @@ export function SearchClient() {
               onPolarr={Boolean(hit.onPolarr)}
               alreadyInLibrary={Boolean(hit.onPolarr || hit.localTrackId)}
               onDownload={
-                hit.onPolarr || hit.localTrackId
-                  ? undefined
-                  : () => void playCatalogTrack(hit)
+                hit.onPolarr || hit.localTrackId ? undefined : () => void playCatalogTrack(hit)
               }
               onSavedChange={bumpRecent}
             />
@@ -1165,9 +1083,7 @@ export function SearchClient() {
           />
           <div className="min-w-0 flex-1 overflow-hidden">
             <div className="truncate font-medium">{hit.username}</div>
-            <div className="truncate text-sm text-muted-foreground">
-              Profile
-            </div>
+            <div className="truncate text-sm text-muted-foreground">Profile</div>
           </div>
           <CategoryBadge label="Profile" />
         </button>
@@ -1216,12 +1132,7 @@ export function SearchClient() {
   function renderSearchingHint(mobile?: boolean) {
     if (!loading && !catalogPending) return null;
     return (
-      <p
-        className={cn(
-          "text-sm text-muted-foreground",
-          mobile ? "py-2" : "py-1",
-        )}
-      >
+      <p className={cn("text-sm text-muted-foreground", mobile ? "py-2" : "py-1")}>
         {loading ? "Searching…" : "Finding more matches…"}
       </p>
     );
@@ -1240,8 +1151,7 @@ export function SearchClient() {
         !isPrimaryArtistCredit(a.artist, artist.name),
     );
     const featureTiles: Array<
-      | { kind: "track"; hit: CatalogTrack }
-      | { kind: "album"; hit: CatalogAlbum }
+      { kind: "track"; hit: CatalogTrack } | { kind: "album"; hit: CatalogAlbum }
     > = [
       ...features.map((hit) => ({ kind: "track" as const, hit })),
       ...featureAlbums.map((hit) => ({ kind: "album" as const, hit })),
@@ -1307,11 +1217,7 @@ export function SearchClient() {
             ) : (
               <h2 className="text-base font-semibold text-foreground">Songs</h2>
             )}
-            <ul>
-              {songRows
-                .slice(0, 10)
-                .map((row) => renderResultRow(row, { mobile }))}
-            </ul>
+            <ul>{songRows.slice(0, 10).map((row) => renderResultRow(row, { mobile }))}</ul>
           </section>
         ) : null}
       </>
@@ -1322,24 +1228,17 @@ export function SearchClient() {
     const rows = listForFilter();
     const showTop = filter === "all" && topResult;
     const showProfiles =
-      filter === "all"
-        ? profiles.length > 0
-        : filter === "profiles"
-          ? profiles.length > 0
-          : false;
-    const profileList =
-      filter === "profiles" ? profiles : profiles.slice(0, TOP_PREVIEW);
+      filter === "all" ? profiles.length > 0 : filter === "profiles" ? profiles.length > 0 : false;
+    const profileList = filter === "profiles" ? profiles : profiles.slice(0, TOP_PREVIEW);
     const showProfilesAll = filter === "all" && profiles.length > TOP_PREVIEW;
 
     if (filter === "profiles") {
       return (
         <div className="space-y-3">
-          {loading && profiles.length === 0
-            ? renderSearchingHint(mobile)
-            : profiles.length === 0 ? (
-            <p className="py-2 text-sm text-muted-foreground">
-              No profiles found.
-            </p>
+          {loading && profiles.length === 0 ? (
+            renderSearchingHint(mobile)
+          ) : profiles.length === 0 ? (
+            <p className="py-2 text-sm text-muted-foreground">No profiles found.</p>
           ) : (
             <ul>{profileList.map((p) => renderProfileRow(p, mobile))}</ul>
           )}
@@ -1355,13 +1254,9 @@ export function SearchClient() {
           ? renderArtistSearchBody(topResult.hit, mobile)
           : null}
 
-        {loading && rows.length === 0 && !showTop
-          ? renderSearchingHint(mobile)
-          : null}
+        {loading && rows.length === 0 && !showTop ? renderSearchingHint(mobile) : null}
 
-        {catalogPending && !loading && rows.length > 0
-          ? renderSearchingHint(mobile)
-          : null}
+        {catalogPending && !loading && rows.length > 0 ? renderSearchingHint(mobile) : null}
 
         {showTop && topResult.kind === "artist" ? null : rows.length > 0 ? (
           <ul>{rows.map((row) => renderResultRow(row, { mobile }))}</ul>
@@ -1378,13 +1273,9 @@ export function SearchClient() {
                 seeAllHref={searchHref({ view: "profiles", filter: null })}
               />
             ) : (
-              <h2 className="text-base font-semibold text-foreground">
-                Profiles
-              </h2>
+              <h2 className="text-base font-semibold text-foreground">Profiles</h2>
             )}
-            <ul>
-              {profileList.map((p) => renderProfileRow(p, mobile))}
-            </ul>
+            <ul>{profileList.map((p) => renderProfileRow(p, mobile))}</ul>
           </section>
         ) : null}
       </div>
@@ -1396,16 +1287,12 @@ export function SearchClient() {
       {!term ? (
         recentItems.length > 0 ? (
           <section>
-            <h2 className="mb-1.5 text-xl font-bold text-foreground">
-              Recent searches
-            </h2>
+            <h2 className="mb-1.5 text-xl font-bold text-foreground">Recent searches</h2>
             <ul>{recentItems.map((item) => renderMobileRecentItem(item))}</ul>
           </section>
         ) : null
       ) : mobileEmpty ? (
-        <p className="py-4 text-sm text-muted-foreground">
-          {catalogError || "No matches."}
-        </p>
+        <p className="py-4 text-sm text-muted-foreground">{catalogError || "No matches."}</p>
       ) : (
         <div className="space-y-4">
           {renderFilterChips()}
@@ -1419,14 +1306,9 @@ export function SearchClient() {
                     className="flex w-full items-center gap-3 py-2.5 text-left"
                   >
                     <span className="flex size-12 shrink-0 items-center justify-center rounded-full bg-muted/70">
-                      <Search
-                        className="size-5 text-muted-foreground"
-                        strokeWidth={2}
-                      />
+                      <Search className="size-5 text-muted-foreground" strokeWidth={2} />
                     </span>
-                    <span className="min-w-0 flex-1 truncate text-[15px] font-medium">
-                      {s}
-                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[15px] font-medium">{s}</span>
                     <ArrowUpLeft
                       className="size-5 shrink-0 text-muted-foreground"
                       strokeWidth={1.75}
@@ -1436,6 +1318,8 @@ export function SearchClient() {
               ))}
             </ul>
           ) : null}
+          {/* Existing render helper reads a ref; predates this rule. */}
+          {/* eslint-disable-next-line react-hooks/refs */}
           {renderAllResults(true)}
         </div>
       )}
@@ -1443,9 +1327,7 @@ export function SearchClient() {
   );
 
   if (term && view === "top") {
-    const allRows: MixedRow[] = topResult
-      ? [topResult, ...mixedRows]
-      : mixedRows;
+    const allRows: MixedRow[] = topResult ? [topResult, ...mixedRows] : mixedRows;
     return (
       <div className="min-w-0 space-y-8">
         <div className="flex items-center gap-3">
@@ -1465,9 +1347,7 @@ export function SearchClient() {
         ) : allRows.length === 0 ? (
           <p className="text-sm text-muted-foreground">No matches.</p>
         ) : (
-          <ul className="min-w-0">
-            {allRows.map((row) => renderResultRow(row))}
-          </ul>
+          <ul className="min-w-0">{allRows.map((row) => renderResultRow(row))}</ul>
         )}
       </div>
     );
@@ -1493,9 +1373,7 @@ export function SearchClient() {
         ) : profiles.length === 0 ? (
           <p className="text-sm text-muted-foreground">No profiles found.</p>
         ) : (
-          <ul className="min-w-0">
-            {profiles.map((hit) => renderProfileRow(hit))}
-          </ul>
+          <ul className="min-w-0">{profiles.map((hit) => renderProfileRow(hit))}</ul>
         )}
       </div>
     );
@@ -1531,11 +1409,7 @@ export function SearchClient() {
                 onOpen={() => navigateTo(artistPageHref(hit))}
                 coverShape="circle"
                 cover={
-                  <CoverArt
-                    seed={hit.name}
-                    image={hit.image}
-                    className="size-full rounded-full"
-                  />
+                  <CoverArt seed={hit.name} image={hit.image} className="size-full rounded-full" />
                 }
               />
             ))}
@@ -1553,12 +1427,8 @@ export function SearchClient() {
       </div>
 
       <div className="hidden min-w-0 space-y-6 lg:block">
-        {message ? (
-          <p className="text-sm text-foreground">{message}</p>
-        ) : null}
-        {catalogError && empty ? (
-          <p className="text-sm text-destructive">{catalogError}</p>
-        ) : null}
+        {message ? <p className="text-sm text-foreground">{message}</p> : null}
+        {catalogError && empty ? <p className="text-sm text-destructive">{catalogError}</p> : null}
         {empty && !catalogError ? (
           <p className="text-sm text-muted-foreground">No matches.</p>
         ) : null}
@@ -1566,6 +1436,8 @@ export function SearchClient() {
         {term ? (
           <div className="space-y-5">
             {renderFilterChips()}
+            {/* Existing render helper reads a ref; predates this rule. */}
+            {/* eslint-disable-next-line react-hooks/refs */}
             {renderAllResults(false)}
           </div>
         ) : null}

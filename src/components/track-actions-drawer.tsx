@@ -1,5 +1,6 @@
 "use client";
 
+import { artistHref } from "@/lib/artist-ref";
 import { useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
@@ -78,18 +79,13 @@ export function TrackActionsDrawer({
   const [savedOpen, setSavedOpen] = useState(false);
 
   const cover =
-    track.coverPath && /^https?:\/\//i.test(track.coverPath)
-      ? track.coverPath
-      : undefined;
+    track.coverPath && /^https?:\/\//i.test(track.coverPath) ? track.coverPath : undefined;
   const albumTitle = (track.album || track.title).trim() || track.title;
   const artistName = track.resolveArtist || track.artist;
 
   async function share() {
     const path = albumHref({ title: albumTitle, artist: artistName });
-    const url =
-      typeof window !== "undefined"
-        ? `${window.location.origin}${path}`
-        : path;
+    const url = typeof window !== "undefined" ? `${window.location.origin}${path}` : path;
     const text = `${track.title} — ${formatTrackArtistLine(artistName, track.title)}`;
     try {
       if (navigator.share) {
@@ -178,25 +174,16 @@ export function TrackActionsDrawer({
           <DialogOverlay className="z-[70] bg-black/55" />
           <DialogPrimitive.Content
             aria-describedby={undefined}
-            className={cn(
-              SHEET_PANEL,
-              "z-[70] max-h-[min(88vh,640px)]",
-            )}
+            className={cn(SHEET_PANEL, "z-[70] max-h-[min(88vh,640px)]")}
             onOpenAutoFocus={(e) => e.preventDefault()}
           >
             <SheetHandle />
 
             <div className="flex items-center gap-3 px-5 pb-4 pt-1">
-              <CoverArt
-                seed={albumTitle}
-                image={cover}
-                className="size-12 shrink-0 rounded-xl"
-              />
+              <CoverArt seed={albumTitle} image={cover} className="size-12 shrink-0 rounded-xl" />
               <div className="min-w-0 flex-1">
                 <div className="flex min-w-0 items-center gap-1.5">
-                  <span className="truncate text-[17px] font-semibold">
-                    {track.title}
-                  </span>
+                  <span className="truncate text-[17px] font-semibold">{track.title}</span>
                   {track.explicit ? <ExplicitBadge /> : null}
                 </div>
                 <div className="truncate text-[13px] text-muted-foreground">
@@ -208,61 +195,49 @@ export function TrackActionsDrawer({
 
             <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-[max(1rem,var(--safe-bottom))]">
               <InsetGroup>
-              <ActionRow icon={Share2} label="Share" onClick={() => void share()} />
-              <ActionRow
-                icon={CirclePlus}
-                label="Add to playlist"
-                onClick={openSavedIn}
-              />
-              {playlistId && onRemovedFromPlaylist ? (
+                <ActionRow icon={Share2} label="Share" onClick={() => void share()} />
+                <ActionRow icon={CirclePlus} label="Add to playlist" onClick={openSavedIn} />
+                {playlistId && onRemovedFromPlaylist ? (
+                  <ActionRow
+                    icon={Trash2}
+                    label="Remove from this playlist"
+                    onClick={() => {
+                      onRemovedFromPlaylist();
+                      setOpen(false);
+                    }}
+                  />
+                ) : null}
                 <ActionRow
-                  icon={Trash2}
-                  label="Remove from this playlist"
+                  icon={Ban}
+                  label="Exclude track from your taste profile"
+                  onClick={() => void excludeFromTaste()}
+                />
+                <ActionRow
+                  icon={ListEnd}
+                  label="Add to Queue"
                   onClick={() => {
-                    onRemovedFromPlaylist();
+                    addToQueue(track);
+                    toastInfo("Added to queue");
                     setOpen(false);
                   }}
                 />
-              ) : null}
-              <ActionRow
-                icon={Ban}
-                label="Exclude track from your taste profile"
-                onClick={() => void excludeFromTaste()}
-              />
-              <ActionRow
-                icon={ListEnd}
-                label="Add to Queue"
-                onClick={() => {
-                  addToQueue(track);
-                  toastInfo("Added to queue");
-                  setOpen(false);
-                }}
-              />
-              <ActionRow
-                icon={ListMusic}
-                label="Go to Queue"
-                onClick={goToQueue}
-              />
-              <ActionRow
-                icon={Disc3}
-                label="Go to album"
-                onClick={() => {
-                  setOpen(false);
-                  router.push(
-                    albumHref({ title: albumTitle, artist: artistName }),
-                  );
-                }}
-              />
-              <ActionRow
-                icon={UserRound}
-                label="Go to artist"
-                onClick={() => {
-                  setOpen(false);
-                  router.push(
-                    `/artist?name=${encodeURIComponent(artistName)}`,
-                  );
-                }}
-              />
+                <ActionRow icon={ListMusic} label="Go to Queue" onClick={goToQueue} />
+                <ActionRow
+                  icon={Disc3}
+                  label="Go to album"
+                  onClick={() => {
+                    setOpen(false);
+                    router.push(albumHref({ title: albumTitle, artist: artistName }));
+                  }}
+                />
+                <ActionRow
+                  icon={UserRound}
+                  label="Go to artist"
+                  onClick={() => {
+                    setOpen(false);
+                    router.push(artistHref({ name: artistName }));
+                  }}
+                />
               </InsetGroup>
             </div>
           </DialogPrimitive.Content>

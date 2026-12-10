@@ -1,5 +1,6 @@
 "use client";
 
+import { artistRefFromSlug } from "@/lib/artist-ref";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ChevronLeft, Play, Shuffle } from "lucide-react";
@@ -7,11 +8,7 @@ import { CoverArt } from "@/components/cover-art";
 import { PopularityIndicator } from "@/components/popularity-indicator";
 import { TrackContextMenu } from "@/components/track-context-menu";
 import { TrackRowActions } from "@/components/track-row-actions";
-import {
-  MediaShelfRow,
-  MediaTileShell,
-  ShelfHeader,
-} from "@/components/media-shelf";
+import { MediaShelfRow, MediaTileShell, ShelfHeader } from "@/components/media-shelf";
 import {
   usePlayer,
   usePrefetchHeads,
@@ -76,14 +73,28 @@ function coverUrl(path?: string | null): string | undefined {
   return undefined;
 }
 
-export function ArtistClient() {
+export function ArtistClient({
+  slug,
+}: {
+  /** Present on clean links: /artist/{slug}. */
+  slug?: string;
+} = {}) {
   const searchParams = useSearchParams();
   const router = useRouter();
   const { play } = usePlayer();
   const warmTrack = useWarmLibraryTrack();
-  const name = searchParams.get("name") || "";
-  const foreignArtistId = searchParams.get("foreignArtistId") || "";
-  const imageParam = searchParams.get("image") || "";
+  const slugRef = useMemo(() => (slug ? artistRefFromSlug(slug) : null), [slug]);
+  // Clean link: name (and ids when this session built the link) come from the
+  // slug. Legacy link: everything is in the query string.
+  const requestName = slugRef ? slugRef.name : searchParams.get("name") || "";
+  const foreignArtistId = slugRef
+    ? slugRef.foreignArtistId || ""
+    : searchParams.get("foreignArtistId") || "";
+  const imageParam = slugRef ? slugRef.image || "" : searchParams.get("image") || "";
+  /** Slug words are only a guess at the name; the server sends the real one. */
+  const unresolvedSlug = slugRef?.slug || "";
+  const [resolved, setResolved] = useState<{ for: string; name: string } | null>(null);
+  const name = resolved && resolved.for === requestName ? resolved.name : requestName;
   const [tracks, setTracks] = useState<ArtistTrack[]>([]);
   const [tiles, setTiles] = useState<CatalogTile[]>([]);
   const [image, setImage] = useState<string | null>(null);
@@ -94,32 +105,38 @@ export function ArtistClient() {
   const discographyRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
-    if (!name) {
+    if (!requestName) {
+      // Existing effect, predates this rule; restructuring it is a separate change.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setLoading(false);
       return;
     }
     setLoading(true);
     setPopularExpanded(false);
-    const qs = new URLSearchParams({ name });
+    const qs = new URLSearchParams({ name: requestName });
     if (foreignArtistId) qs.set("foreignArtistId", foreignArtistId);
     if (imageParam) qs.set("image", imageParam);
+    if (unresolvedSlug) qs.set("artistSlug", unresolvedSlug);
     void fetch(`/api/artist?${qs.toString()}`)
       .then((r) => r.json())
       .then((data) => {
         setTracks(data.tracks || []);
         setTiles(Array.isArray(data.tiles) ? data.tiles : []);
         setImage(data.image || null);
+        if (typeof data.artist === "string" && data.artist.trim()) {
+          setResolved({ for: requestName, name: data.artist.trim() });
+        }
       })
       .finally(() => setLoading(false));
-  }, [name, foreignArtistId, imageParam]);
+  }, [requestName, foreignArtistId, imageParam, unresolvedSlug]);
 
   useEffect(() => {
     const el = heroSentinelRef.current;
     if (!el || loading) return;
-    const obs = new IntersectionObserver(
-      ([entry]) => setShowStickyTitle(!entry?.isIntersecting),
-      { threshold: 0, rootMargin: "-56px 0px 0px 0px" },
-    );
+    const obs = new IntersectionObserver(([entry]) => setShowStickyTitle(!entry?.isIntersecting), {
+      threshold: 0,
+      rootMargin: "-56px 0px 0px 0px",
+    });
     obs.observe(el);
     return () => obs.disconnect();
   }, [loading, name]);
@@ -129,11 +146,7 @@ export function ArtistClient() {
   usePrefetchHeads(popularHeadTracks);
 
   if (!name) {
-    return (
-      <p className="text-sm text-muted-foreground">
-        Pick an artist from a track menu.
-      </p>
-    );
+    return <p className="text-sm text-muted-foreground">Pick an artist from a track menu.</p>;
   }
 
   const albums = tiles.filter((t) => t.kind === "album");
@@ -145,23 +158,17 @@ export function ArtistClient() {
     statsParts.push(`${albums.length} album${albums.length === 1 ? "" : "s"}`);
   }
   if (singles.length) {
-    statsParts.push(
-      `${singles.length} single${singles.length === 1 ? "" : "s"}`,
-    );
+    statsParts.push(`${singles.length} single${singles.length === 1 ? "" : "s"}`);
   }
   if (features.length) {
-    statsParts.push(
-      `${features.length} feature${features.length === 1 ? "" : "s"}`,
-    );
+    statsParts.push(`${features.length} feature${features.length === 1 ? "" : "s"}`);
   }
   if (!statsParts.length && tracks.length) {
     statsParts.push(`${tracks.length} track${tracks.length === 1 ? "" : "s"}`);
   }
 
   // Spotify/Apple: show top 5; See more expands to top 10 only.
-  const popularTracks = popularExpanded
-    ? tracks.slice(0, 10)
-    : tracks.slice(0, 5);
+  const popularTracks = popularExpanded ? tracks.slice(0, 10) : tracks.slice(0, 5);
 
   function playTile(item: Extract<CatalogTile, { trackId: string }>) {
     const pt: PlayerTrack = {
@@ -191,10 +198,7 @@ export function ArtistClient() {
         title: a.album,
         artist: a.artist,
         foreignAlbumId: a.foreignAlbumId,
-        lidarrAlbumId:
-          a.lidarrAlbumId != null && a.lidarrAlbumId > 0
-            ? a.lidarrAlbumId
-            : undefined,
+        lidarrAlbumId: a.lidarrAlbumId != null && a.lidarrAlbumId > 0 ? a.lidarrAlbumId : undefined,
       }),
     );
   }
@@ -228,10 +232,7 @@ export function ArtistClient() {
               <CoverArt
                 seed={t.title}
                 image={coverUrl(t.coverPath)}
-                className={cn(
-                  "shrink-0 rounded-md",
-                  mobile ? "size-12" : "size-10",
-                )}
+                className={cn("shrink-0 rounded-md", mobile ? "size-12" : "size-10")}
               />
               <div className="min-w-0 flex-1">
                 <div className="truncate text-sm font-medium">{t.title}</div>
@@ -262,9 +263,7 @@ export function ArtistClient() {
               coverPath={t.coverPath}
               duration={t.duration}
               onPolarr={
-                t.source !== "stream" &&
-                !t.id.startsWith("catalog:") &&
-                !t.id.startsWith("stream:")
+                t.source !== "stream" && !t.id.startsWith("catalog:") && !t.id.startsWith("stream:")
               }
             />
             {!mobile ? (
@@ -295,9 +294,7 @@ export function ArtistClient() {
             onClick={() => router.back()}
             className={cn(
               "rounded-full p-1.5",
-              showStickyTitle
-                ? "text-foreground"
-                : "bg-black/35 text-white backdrop-blur-sm",
+              showStickyTitle ? "text-foreground" : "bg-black/35 text-white backdrop-blur-sm",
             )}
             aria-label="Go back"
           >
@@ -326,20 +323,12 @@ export function ArtistClient() {
         ) : (
           <>
             <div className="relative -mx-4 aspect-[4/3] max-h-72 w-[calc(100%+2rem)] overflow-hidden">
-              <CoverArt
-                seed={name}
-                image={image || undefined}
-                className="size-full object-cover"
-              />
+              <CoverArt seed={name} image={image || undefined} className="size-full object-cover" />
               <div className="absolute inset-0 bg-gradient-to-t from-background via-background/30 to-black/40" />
               <div className="absolute inset-x-0 bottom-0 p-4 pb-5">
-                <h1 className="text-[2rem] font-bold leading-tight tracking-tight">
-                  {name}
-                </h1>
+                <h1 className="text-[2rem] font-bold leading-tight tracking-tight">{name}</h1>
                 {statsParts.length ? (
-                  <p className="mt-1 text-sm text-muted-foreground">
-                    {statsParts.join(" · ")}
-                  </p>
+                  <p className="mt-1 text-sm text-muted-foreground">{statsParts.join(" · ")}</p>
                 ) : null}
               </div>
             </div>
@@ -368,9 +357,7 @@ export function ArtistClient() {
 
             {tracks.length > 0 ? (
               <section className="mb-8">
-                <h2 className="mb-3 px-1 text-2xl font-bold tracking-tight">
-                  Popular
-                </h2>
+                <h2 className="mb-3 px-1 text-2xl font-bold tracking-tight">Popular</h2>
                 <ul>{popularTracks.map((t, i) => renderPopularRow(t, i, true))}</ul>
                 {tracks.length > 5 ? (
                   <button
@@ -387,9 +374,7 @@ export function ArtistClient() {
             {albums.length > 0 ? (
               <section className="mb-8">
                 <div className="mb-3 flex items-baseline justify-between px-1">
-                  <h2 className="text-2xl font-bold tracking-tight">
-                    Popular releases
-                  </h2>
+                  <h2 className="text-2xl font-bold tracking-tight">Popular releases</h2>
                 </div>
                 <ul className="space-y-1">
                   {albums.slice(0, 4).map((a) => {
@@ -437,37 +422,37 @@ export function ArtistClient() {
             {albums.length > 0 ? (
               <section ref={discographyRef} className="scroll-mt-4">
                 <MediaShelfRow title="Albums" itemCount={albums.length}>
-                {(visible) =>
-                  albums.slice(0, visible).map((a) => {
-                    if (a.kind !== "album") return null;
-                    const href = albumHref({
-                      title: a.album,
-                      artist: a.artist,
-                      foreignAlbumId: a.foreignAlbumId,
-                      lidarrAlbumId:
-                        a.lidarrAlbumId != null && a.lidarrAlbumId > 0
-                          ? a.lidarrAlbumId
-                          : undefined,
-                    });
-                    return (
-                      <MediaTileShell
-                        key={a.id}
-                        title={a.title}
-                        subtitle={a.subtitle}
-                        ariaLabel={`Open ${a.title}`}
-                        onOpen={() => router.push(href)}
-                        cover={
-                          <CoverArt
-                            seed={a.title}
-                            image={a.image || undefined}
-                            className="size-full"
-                          />
-                        }
-                      />
-                    );
-                  })
-                }
-              </MediaShelfRow>
+                  {(visible) =>
+                    albums.slice(0, visible).map((a) => {
+                      if (a.kind !== "album") return null;
+                      const href = albumHref({
+                        title: a.album,
+                        artist: a.artist,
+                        foreignAlbumId: a.foreignAlbumId,
+                        lidarrAlbumId:
+                          a.lidarrAlbumId != null && a.lidarrAlbumId > 0
+                            ? a.lidarrAlbumId
+                            : undefined,
+                      });
+                      return (
+                        <MediaTileShell
+                          key={a.id}
+                          title={a.title}
+                          subtitle={a.subtitle}
+                          ariaLabel={`Open ${a.title}`}
+                          onOpen={() => router.push(href)}
+                          cover={
+                            <CoverArt
+                              seed={a.title}
+                              image={a.image || undefined}
+                              className="size-full"
+                            />
+                          }
+                        />
+                      );
+                    })
+                  }
+                </MediaShelfRow>
               </section>
             ) : null}
 
@@ -545,11 +530,7 @@ export function ArtistClient() {
             ) : null}
 
             {features.length > 0 ? (
-              <MediaShelfRow
-                title="Appears on"
-                itemCount={features.length}
-                fillRow={false}
-              >
+              <MediaShelfRow title="Appears on" itemCount={features.length} fillRow={false}>
                 {(visible) =>
                   features.slice(0, visible).map((item) => {
                     if (item.kind !== "feature") return null;
@@ -615,12 +596,8 @@ export function ArtistClient() {
             <p className="text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
               Artist
             </p>
-            <h1 className="text-3xl font-semibold tracking-tight md:text-4xl">
-              {name}
-            </h1>
-            <p className="text-sm text-muted-foreground">
-              {statsParts.join(" · ") || null}
-            </p>
+            <h1 className="text-3xl font-semibold tracking-tight md:text-4xl">{name}</h1>
+            <p className="text-sm text-muted-foreground">{statsParts.join(" · ") || null}</p>
             {tracks[0] ? (
               <button
                 type="button"
@@ -748,10 +725,7 @@ export function ArtistClient() {
                                 onClick={() => playTile(item)}
                                 className="absolute bottom-2 right-2 flex size-9 items-center justify-center rounded-full border border-border bg-background/95 shadow-md transition-transform hover:scale-105"
                               >
-                                <Play
-                                  className="size-3.5"
-                                  fill="currentColor"
-                                />
+                                <Play className="size-3.5" fill="currentColor" />
                               </button>
                             }
                           />
@@ -764,11 +738,7 @@ export function ArtistClient() {
             ) : null}
 
             {features.length > 0 ? (
-              <MediaShelfRow
-                title="Appears on"
-                itemCount={features.length}
-                fillRow={false}
-              >
+              <MediaShelfRow title="Appears on" itemCount={features.length} fillRow={false}>
                 {(visible) =>
                   features.slice(0, visible).map((item) => {
                     if (item.kind !== "feature") return null;
@@ -801,10 +771,7 @@ export function ArtistClient() {
                                 onClick={() => playTile(item)}
                                 className="absolute bottom-2 right-2 flex size-9 items-center justify-center rounded-full border border-border bg-background/95 shadow-md transition-transform hover:scale-105"
                               >
-                                <Play
-                                  className="size-3.5"
-                                  fill="currentColor"
-                                />
+                                <Play className="size-3.5" fill="currentColor" />
                               </button>
                             }
                           />

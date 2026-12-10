@@ -84,6 +84,9 @@ function NativeRoute() {
   }
   if (pathname === "/library/liked") return <LibraryClient mode="liked" />;
   if (pathname === "/artist") return <ArtistClient />;
+  if (pathname.startsWith("/artist/")) {
+    return <ArtistClient slug={segment(pathname, "/artist/")} />;
+  }
   if (pathname.startsWith("/album/")) {
     // /album/{artist-slug}/{title-slug} (clean) or /album/{opaqueId} (legacy).
     const [first = "", second = ""] = pathname.slice("/album/".length).split("/");

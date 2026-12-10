@@ -160,6 +160,10 @@ export function playbackQuality(track: PlayerTrack): PlaybackQuality {
 /** Karaoke only when the player is actually reading a file on this server. */
 export function isKaraokeEligible(track: PlayerTrack | null | undefined): boolean {
   if (!track?.id) return false;
+  // The iOS app plays through the native AVPlayer. Sing mode blends two
+  // HTMLAudio elements by volume, which iOS neither mixes with AVPlayer nor
+  // lets a page control, so it would play both at full level.
+  if (isNativeIosPlayerAvailable()) return false;
   if (
     track.id.startsWith("live:") ||
     track.id.startsWith("stream:") ||
@@ -746,6 +750,34 @@ function armResumeSeek(audio: HTMLAudioElement, resumeAt: number): () => void {
   }
   timers.push(window.setTimeout(cleanup, 2_500));
   return cleanup;
+}
+
+let instLastHardSeekAt = 0;
+
+/**
+ * Keep the instrumental on the mix's clock. Small drift is closed by nudging
+ * the playback rate; a seek is audible (it drops and re-buffers), so it is
+ * kept for large jumps and rate-limited — repeated seeks never catch up and
+ * turn into constant stutter.
+ */
+function syncInstrumentalClock(inst: HTMLAudioElement, mix: HTMLAudioElement) {
+  if (inst.paused || mix.paused || inst.seeking || mix.seeking) return;
+  const base = mix.playbackRate || 1;
+  const drift = inst.currentTime - mix.currentTime;
+  const abs = Math.abs(drift);
+  if (abs > 0.25) {
+    const now = performance.now();
+    if (now - instLastHardSeekAt < 1500) return;
+    instLastHardSeekAt = now;
+    inst.playbackRate = base;
+    inst.currentTime = mix.currentTime;
+    return;
+  }
+  if (abs > 0.03) {
+    inst.playbackRate = base * (drift > 0 ? 0.98 : 1.02);
+  } else if (abs < 0.012 && inst.playbackRate !== base) {
+    inst.playbackRate = base;
+  }
 }
 
 /** Wait until the element can start playback. Timeout / error → false. */
@@ -2345,9 +2377,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       const inst = instAudioRef.current;
       if (inst && instReadyRef.current && inst.src) {
         try {
-          if (Math.abs(inst.currentTime - audio.currentTime) > 0.12) {
-            inst.currentTime = audio.currentTime;
-          }
+          syncInstrumentalClock(inst, audio);
         } catch {
           /* ignore */
         }
@@ -2544,13 +2574,35 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       })();
     };
 
+    // The instrumental must follow the mix when it buffers or is paused from
+    // outside the player (headphones, OS media keys); left running it plays on
+    // alone and comes back out of time.
+    const onMixHalt = (event: Event) => {
+      if (event.currentTarget !== audioRef.current) return;
+      const inst = instAudioRef.current;
+      if (!inst || inst.paused) return;
+      inst.pause();
+      applyMixVolumes();
+    };
+    const onMixPlaying = (event: Event) => {
+      if (event.currentTarget !== audioRef.current) return;
+      if (!instReadyRef.current || vocalLevelRef.current >= 0.999) return;
+      void ensureInstPlaying().then(() => applyMixVolumes());
+    };
+
     const attach = (el: HTMLAudioElement) => {
+      el.addEventListener("waiting", onMixHalt);
+      el.addEventListener("pause", onMixHalt);
+      el.addEventListener("playing", onMixPlaying);
       el.addEventListener("timeupdate", onTime);
       el.addEventListener("loadedmetadata", onMeta);
       el.addEventListener("ended", onEnded);
       el.addEventListener("error", onMediaError);
     };
     const detach = (el: HTMLAudioElement) => {
+      el.removeEventListener("waiting", onMixHalt);
+      el.removeEventListener("pause", onMixHalt);
+      el.removeEventListener("playing", onMixPlaying);
       el.removeEventListener("timeupdate", onTime);
       el.removeEventListener("loadedmetadata", onMeta);
       el.removeEventListener("ended", onEnded);
@@ -4023,7 +4075,14 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           /* ignore */
         }
       }
-      setAudioSrc(inst, streamUrl);
+      // Desktop app: the page is not served by Polarr, so a bare /api path
+      // points at the app itself and the stream needs a media ticket.
+      if (isNativeClient()) {
+        await ensureNativeMediaTicket();
+        if (gen !== karaokeGenRef.current) return;
+      }
+      inst.playbackRate = mix.playbackRate || 1;
+      setAudioSrc(inst, nativeAssetUrl(streamUrl) || streamUrl);
       const ready = await waitForCanPlay(
         inst,
         () => gen === karaokeGenRef.current && trackRef.current?.id === trackId,

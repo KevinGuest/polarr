@@ -1,5 +1,6 @@
 "use client";
 
+import { artistHref } from "@/lib/artist-ref";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Check, ChevronLeft, CirclePlus, Clock, Pause, Play, Shuffle } from "lucide-react";
@@ -508,12 +509,13 @@ export function AlbumClient({
 
   function openArtist() {
     if (!displayArtist) return;
-    const qs = new URLSearchParams({ name: displayArtist });
-    if (album?.foreignArtistId) {
-      qs.set("foreignArtistId", album.foreignArtistId);
-    }
-    if (artistImage) qs.set("image", artistImage);
-    router.push(`/artist?${qs.toString()}`);
+    router.push(
+      artistHref({
+        name: displayArtist,
+        foreignArtistId: album?.foreignArtistId || undefined,
+        image: artistImage || undefined,
+      }),
+    );
   }
 
   function playShuffled() {

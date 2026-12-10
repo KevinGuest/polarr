@@ -29,10 +29,7 @@ async function metaFromBody(req: Request): Promise<KaraokeRequestMeta> {
   }
 }
 
-export async function GET(
-  req: Request,
-  ctx: { params: Promise<{ id: string }> },
-) {
+export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }) {
   const auth = requireAuthFromRequest(req);
   if (auth.response) return auth.response;
 
@@ -42,10 +39,7 @@ export async function GET(
 }
 
 /** Start / ensure stem separation for an on-disk library file. */
-export async function POST(
-  req: Request,
-  ctx: { params: Promise<{ id: string }> },
-) {
+export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
   const auth = requireAuthFromRequest(req);
   if (auth.response) return auth.response;
 

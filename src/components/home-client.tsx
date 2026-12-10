@@ -1,5 +1,6 @@
 "use client";
 
+import { artistHref } from "@/lib/artist-ref";
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Play } from "lucide-react";
@@ -7,17 +8,10 @@ import { CoverArt } from "@/components/cover-art";
 import { ListeningCover } from "@/components/listening-cover";
 import { TrackContextMenu } from "@/components/track-context-menu";
 import { albumHref } from "@/lib/album-ref";
-import {
-  MediaShelfRow,
-  MediaTileShell,
-} from "@/components/media-shelf";
+import { MediaShelfRow, MediaTileShell } from "@/components/media-shelf";
 import { Skeleton } from "@/components/ui/skeleton";
 import { usePlayer, type PlayerTrack } from "@/components/player-provider";
-import {
-  fetchDiscoverFeed,
-  peekDiscoverCache,
-  seedDiscoverCache,
-} from "@/lib/discover-client";
+import { fetchDiscoverFeed, peekDiscoverCache, seedDiscoverCache } from "@/lib/discover-client";
 import type {
   DiscoverMoreFromShelf,
   DiscoverPayload,
@@ -89,19 +83,14 @@ function ShelfSkeleton({
       : "w-[calc((100%-0.75rem)/2.35)] max-w-[9.75rem] shrink-0 space-y-2";
   return (
     <>
-      <div
-        className="-mr-4 flex gap-3 overflow-hidden pr-4 lg:hidden"
-        aria-busy
-      >
-        {Array.from({ length: Math.min(count, size === "compact" ? 5 : 4) }).map(
-          (_, i) => (
-            <div key={i} className={tileClass}>
-              <Skeleton className="aspect-square w-full rounded-2xl" />
-              <Skeleton className="h-3.5 w-4/5" />
-              <Skeleton className="h-3 w-3/5" />
-            </div>
-          ),
-        )}
+      <div className="-mr-4 flex gap-3 overflow-hidden pr-4 lg:hidden" aria-busy>
+        {Array.from({ length: Math.min(count, size === "compact" ? 5 : 4) }).map((_, i) => (
+          <div key={i} className={tileClass}>
+            <Skeleton className="aspect-square w-full rounded-2xl" />
+            <Skeleton className="h-3.5 w-4/5" />
+            <Skeleton className="h-3 w-3/5" />
+          </div>
+        ))}
       </div>
       <div
         className="hidden w-full gap-4 lg:grid"
@@ -145,22 +134,12 @@ export function HomeClient({
   const router = useRouter();
   const { play } = usePlayer();
   const seeded = initialDiscover ?? peekDiscoverCache();
-  const [moreFrom, setMoreFrom] = useState<MoreFromShelf[]>(
-    () => seeded?.moreFrom || [],
-  );
-  const [catalog, setCatalog] = useState<Release[]>(
-    () => seeded?.catalog || [],
-  );
-  const [releases, setReleases] = useState<Release[]>(
-    () => seeded?.releases || [],
-  );
-  const [artists, setArtists] = useState<CatalogArtist[]>(
-    () => seeded?.artists || [],
-  );
+  const [moreFrom, setMoreFrom] = useState<MoreFromShelf[]>(() => seeded?.moreFrom || []);
+  const [catalog, setCatalog] = useState<Release[]>(() => seeded?.catalog || []);
+  const [releases, setReleases] = useState<Release[]>(() => seeded?.releases || []);
+  const [artists, setArtists] = useState<CatalogArtist[]>(() => seeded?.artists || []);
   const [others, setOthers] = useState<OthersItem[]>([]);
-  const [lidarrError, setLidarrError] = useState<string | null>(
-    () => seeded?.lidarrError || null,
-  );
+  const [lidarrError, setLidarrError] = useState<string | null>(() => seeded?.lidarrError || null);
   const [loading, setLoading] = useState(!seeded);
 
   const loadOthers = useCallback(async () => {
@@ -177,26 +156,23 @@ export function HomeClient({
     }
   }, []);
 
-  const load = useCallback(
-    async (opts?: { force?: boolean; background?: boolean }) => {
-      if (!opts?.background) setLoading(true);
-      try {
-        const data = await fetchDiscoverFeed({ force: opts?.force });
-        applyDiscover(data, {
-          setCatalog,
-          setMoreFrom,
-          setReleases,
-          setArtists,
-          setLidarrError,
-        });
-      } catch {
-        /* keep previous shelves */
-      } finally {
-        setLoading(false);
-      }
-    },
-    [],
-  );
+  const load = useCallback(async (opts?: { force?: boolean; background?: boolean }) => {
+    if (!opts?.background) setLoading(true);
+    try {
+      const data = await fetchDiscoverFeed({ force: opts?.force });
+      applyDiscover(data, {
+        setCatalog,
+        setMoreFrom,
+        setReleases,
+        setArtists,
+        setLidarrError,
+      });
+    } catch {
+      /* keep previous shelves */
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (initialDiscover) {
@@ -204,6 +180,8 @@ export function HomeClient({
     }
     // Warm paint from SSR / module cache; refresh in background when stale.
     if (seeded) {
+      // Existing effect, predates this rule; restructuring it is a separate change.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       void load({ force: true, background: true });
     } else {
       void load();
@@ -273,10 +251,13 @@ export function HomeClient({
   }
 
   function openArtist(a: CatalogArtist) {
-    const qs = new URLSearchParams({ name: a.name });
-    if (a.foreignArtistId) qs.set("foreignArtistId", a.foreignArtistId);
-    if (a.image) qs.set("image", a.image);
-    router.push(`/artist?${qs.toString()}`);
+    router.push(
+      artistHref({
+        name: a.name,
+        foreignArtistId: a.foreignArtistId || undefined,
+        image: a.image || undefined,
+      }),
+    );
   }
 
   function releaseTiles(list: Release[], visible: number, compact = false) {
@@ -290,9 +271,7 @@ export function HomeClient({
           ariaLabel={`Open ${r.title}`}
           onOpen={() => router.push(href)}
           compact={compact}
-          cover={
-            <CoverArt seed={r.title} image={r.image} className="size-full" />
-          }
+          cover={<CoverArt seed={r.title} image={r.image} className="size-full" />}
         />
       );
     });
@@ -300,12 +279,8 @@ export function HomeClient({
 
   return (
     <div className="space-y-10 lg:space-y-10">
-      <h1 className="text-[2rem] font-semibold tracking-tight">
-        Home
-      </h1>
-      {lidarrError && (
-        <p className="text-sm text-destructive">Lidarr: {lidarrError}</p>
-      )}
+      <h1 className="text-[2rem] font-semibold tracking-tight">Home</h1>
+      {lidarrError && <p className="text-sm text-destructive">Lidarr: {lidarrError}</p>}
 
       {others.length > 0 ? (
         <MediaShelfRow
@@ -388,31 +363,28 @@ export function HomeClient({
             <ShelfSkeleton size="compact" />
           ) : (
             <p className="text-sm text-muted-foreground">
-              Artists you play, like, or keep in the library show up here —
-              plus what’s charting.
+              Artists you play, like, or keep in the library show up here — plus what’s charting.
             </p>
           )
         }
       >
         {(visible) =>
-          artists.slice(0, visible).map((a) => (
-            <MediaTileShell
-              key={a.foreignArtistId || a.name}
-              title={a.name}
-              subtitle="Artist"
-              ariaLabel={`Open ${a.name}`}
-              onOpen={() => openArtist(a)}
-              coverShape="circle"
-              compact
-              cover={
-                <CoverArt
-                  seed={a.name}
-                  image={a.image}
-                  className="size-full rounded-full"
-                />
-              }
-            />
-          ))
+          artists
+            .slice(0, visible)
+            .map((a) => (
+              <MediaTileShell
+                key={a.foreignArtistId || a.name}
+                title={a.name}
+                subtitle="Artist"
+                ariaLabel={`Open ${a.name}`}
+                onOpen={() => openArtist(a)}
+                coverShape="circle"
+                compact
+                cover={
+                  <CoverArt seed={a.name} image={a.image} className="size-full rounded-full" />
+                }
+              />
+            ))
         }
       </MediaShelfRow>
 
@@ -436,25 +408,23 @@ export function HomeClient({
       {packMoreFromRows(moreFrom).map((row) => (
         <div
           key={row.map((s) => s.artist).join("|")}
-          className={row.length > 1 ? "space-y-9 lg:grid lg:grid-cols-2 lg:gap-10 lg:space-y-0" : undefined}
+          className={
+            row.length > 1 ? "space-y-9 lg:grid lg:grid-cols-2 lg:gap-10 lg:space-y-0" : undefined
+          }
         >
           {row.map((shelf) => (
             <MediaShelfRow
               key={shelf.artist}
               eyebrow="More like"
               title={shelf.artist}
-              seeAllHref={`/artist?name=${encodeURIComponent(shelf.artist)}`}
+              seeAllHref={artistHref({ name: shelf.artist })}
               itemCount={shelf.items.length}
               fillRow={row.length === 1}
               mobileTileSize="large"
               leading={
                 <button
                   type="button"
-                  onClick={() =>
-                    router.push(
-                      `/artist?name=${encodeURIComponent(shelf.artist)}`,
-                    )
-                  }
+                  onClick={() => router.push(artistHref({ name: shelf.artist }))}
                   className="shrink-0 overflow-hidden rounded-full"
                   aria-label={`Open ${shelf.artist}`}
                 >

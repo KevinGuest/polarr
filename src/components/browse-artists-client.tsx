@@ -1,5 +1,6 @@
 "use client";
 
+import { artistHref } from "@/lib/artist-ref";
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { CoverArt } from "@/components/cover-art";
@@ -34,14 +35,19 @@ export function BrowseArtistsClient() {
   }, []);
 
   useEffect(() => {
+    // Existing effect, predates this rule; restructuring it is a separate change.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
   }, [load]);
 
   function openArtist(a: CatalogArtist) {
-    const qs = new URLSearchParams({ name: a.name });
-    if (a.foreignArtistId) qs.set("foreignArtistId", a.foreignArtistId);
-    if (a.image) qs.set("image", a.image);
-    router.push(`/artist?${qs.toString()}`);
+    router.push(
+      artistHref({
+        name: a.name,
+        foreignArtistId: a.foreignArtistId || undefined,
+        image: a.image || undefined,
+      }),
+    );
   }
 
   return (
@@ -73,8 +79,7 @@ export function BrowseArtistsClient() {
         </>
       ) : artists.length === 0 ? (
         <p className="text-sm text-muted-foreground">
-          Artists you play, like, or keep in the library show up here — plus
-          what’s charting.
+          Artists you play, like, or keep in the library show up here — plus what’s charting.
         </p>
       ) : (
         <>
@@ -87,11 +92,7 @@ export function BrowseArtistsClient() {
                 className="flex h-14 w-full items-center gap-3 px-3 text-left"
                 aria-label={`Open ${a.name}`}
               >
-                <CoverArt
-                  seed={a.name}
-                  image={a.image}
-                  className="size-10 shrink-0 rounded-full"
-                />
+                <CoverArt seed={a.name} image={a.image} className="size-10 shrink-0 rounded-full" />
                 <span className="min-w-0 truncate text-[17px]">{a.name}</span>
               </button>
             ))}
@@ -107,11 +108,7 @@ export function BrowseArtistsClient() {
                   onOpen={() => openArtist(a)}
                   coverShape="circle"
                   cover={
-                    <CoverArt
-                      seed={a.name}
-                      image={a.image}
-                      className="size-full rounded-full"
-                    />
+                    <CoverArt seed={a.name} image={a.image} className="size-full rounded-full" />
                   }
                 />
               ))}

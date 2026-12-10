@@ -2,9 +2,10 @@
  * High-quality karaoke instrumentals via HT-Demucs (ONNX).
  * Library / Lidarr / downloaded files only — streamed YouTube audio is not
  * a stable demucs source (wrong file, drift vs the live mix).
- * Cache: data/karaoke/{key}/instrumental.m4a
+ * Cache: data/karaoke/{key}/instrumental-v2.m4a
  */
 import { spawn } from "node:child_process";
+import os from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -13,14 +14,9 @@ import { findTrack, getTrack, type TrackRow } from "./db";
 import { resolvePlayableAudioPath } from "./audio-path";
 import { dataDir } from "./paths";
 import { resolveFfmpeg } from "./tools";
+import { globalSingleton } from "./ttl-cache";
 
-export type KaraokeStatus =
-  | "ready"
-  | "processing"
-  | "queued"
-  | "unavailable"
-  | "error"
-  | "idle";
+export type KaraokeStatus = "ready" | "processing" | "queued" | "unavailable" | "error" | "idle";
 
 export type KaraokeInfo = {
   status: KaraokeStatus;
@@ -52,17 +48,35 @@ type ResolvedSource = {
   libraryId: string;
 };
 
-const jobs = new Map<string, JobState>();
-/** trackId / live id → stable cache key */
-const idToKey = new Map<string, string>();
-let chain: Promise<void> = Promise.resolve();
+/**
+ * One queue per server process. Next bundles this module separately into each
+ * route, so plain module state would give every route its own job list.
+ */
+const state = globalSingleton("karaoke-stems", () => ({
+  jobs: new Map<string, JobState>(),
+  /** trackId / live id → stable cache key */
+  idToKey: new Map<string, string>(),
+  chain: Promise.resolve() as Promise<void>,
+  /**
+   * Identifies this server process in status.json. A "processing"/"queued"
+   * status written by a previous (dead) process must not block a re-queue —
+   * without this, a crash mid-separation leaves the track stuck forever.
+   */
+  bootId: randomUUID(),
+}));
+const jobs = state.jobs;
+const idToKey = state.idToKey;
+const BOOT_ID = state.bootId;
+
+/** A separation that runs longer than this is treated as hung and killed. */
+const SEPARATION_TIMEOUT_MS = 45 * 60_000;
+const FFMPEG_TIMEOUT_MS = 10 * 60_000;
 
 /**
- * Identifies this server process in status.json. A "processing"/"queued"
- * status written by a previous (dead) process must not block a re-queue —
- * without this, a crash mid-separation leaves the track stuck forever.
+ * Stems used to be written as MP3, whose encoder delay put the instrumental
+ * 1105 samples (25 ms at 44.1 kHz) behind the original mix.
  */
-const BOOT_ID = randomUUID();
+const LEGACY_MP3_DELAY_SAMPLES = 1105;
 
 function hasLiveJobForKey(key: string): boolean {
   for (const j of jobs.values()) {
@@ -104,9 +118,7 @@ function hashKey(parts: string): string {
 
 function libraryKey(trackId: string, filePath: string): string {
   const st = fs.statSync(filePath);
-  return hashKey(
-    `lib|${trackId}|${filePath}|${st.size}|${Math.floor(st.mtimeMs)}`,
-  );
+  return hashKey(`lib|${trackId}|${filePath}|${st.size}|${Math.floor(st.mtimeMs)}`);
 }
 
 function trackWorkDir(key: string): string {
@@ -116,13 +128,23 @@ function trackWorkDir(key: string): string {
 }
 
 export function instrumentalPathForKey(key: string): string {
+  return path.join(trackWorkDir(key), "instrumental-v2.m4a");
+}
+
+/** Instrumental from before the stem-delay fix; 25 ms late. */
+function legacyInstrumentalPathForKey(key: string): string {
   return path.join(trackWorkDir(key), "instrumental.m4a");
 }
 
-function karaokeStreamUrl(
-  trackId: string,
-  meta?: KaraokeRequestMeta,
-): string {
+function usableFile(p: string): boolean {
+  try {
+    return fs.statSync(p).size > 1024;
+  } catch {
+    return false;
+  }
+}
+
+function karaokeStreamUrl(trackId: string, meta?: KaraokeRequestMeta): string {
   const u = `/api/karaoke/${encodeURIComponent(trackId)}/stream`;
   const qs = new URLSearchParams();
   if (meta?.artist?.trim()) qs.set("artist", meta.artist.trim());
@@ -133,6 +155,11 @@ function karaokeStreamUrl(
 }
 
 export function vocalsPathForKey(key: string): string {
+  return path.join(trackWorkDir(key), "vocals.m4a");
+}
+
+/** Vocal stem written before stems moved from MP3 to WAV. */
+function legacyVocalsPathForKey(key: string): string {
   return path.join(trackWorkDir(key), "vocals.mp3");
 }
 
@@ -144,12 +171,15 @@ function run(
   cmd: string,
   args: string[],
   onLine?: (line: string) => void,
+  timeoutMs = FFMPEG_TIMEOUT_MS,
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     let settled = false;
+    const watchdog: { timer?: NodeJS.Timeout } = {};
     const done = (result: { code: number; stdout: string; stderr: string }) => {
       if (settled) return;
       settled = true;
+      if (watchdog.timer) clearTimeout(watchdog.timer);
       resolve(result);
     };
     const child = spawn(cmd, args, {
@@ -166,6 +196,27 @@ function run(
       cwd: process.cwd(),
       stdio: ["ignore", "pipe", "pipe"],
     });
+    // Separation pins every core for minutes. Keep it behind playback so
+    // streams and the UI stay responsive while it runs.
+    if (child.pid) {
+      try {
+        os.setPriority(child.pid, os.constants.priority.PRIORITY_LOW);
+      } catch {
+        /* not permitted — run at normal priority */
+      }
+    }
+    watchdog.timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        /* already gone */
+      }
+      done({
+        code: 1,
+        stdout,
+        stderr: `Timed out after ${Math.round(timeoutMs / 60_000)} min.`,
+      });
+    }, timeoutMs);
     let stdout = "";
     let stderr = "";
     child.stdout?.on("data", (buf: Buffer) => {
@@ -238,10 +289,7 @@ function lookupKey(trackId: string): string | null {
   try {
     const p = path.join(karaokeRoot(), "aliases.json");
     if (!fs.existsSync(p)) return null;
-    const map = JSON.parse(fs.readFileSync(p, "utf8")) as Record<
-      string,
-      string
-    >;
+    const map = JSON.parse(fs.readFileSync(p, "utf8")) as Record<string, string>;
     if (map[trackId]) {
       idToKey.set(trackId, map[trackId]);
       return map[trackId];
@@ -301,8 +349,7 @@ export function resolveKaraokeLibraryTrack(
   return fileOnDisk(hit) ? hit : null;
 }
 
-const NO_LIBRARY_FILE =
-  "Karaoke is only available for tracks saved on this server.";
+const NO_LIBRARY_FILE = "Karaoke is only available for tracks saved on this server.";
 
 /**
  * Demucs input: on-disk library file only (never yt-dlp / live CDN).
@@ -330,8 +377,7 @@ async function renderInstrumental(
   const cli = demucsCliPath();
   if (!cli) {
     job.status = "unavailable";
-    job.error =
-      "HT-Demucs is not installed. Run npm install demucs and restart Polarr.";
+    job.error = "HT-Demucs is not installed. Run npm install demucs and restart Polarr.";
     return;
   }
   const ffDecode = findFfmpeg();
@@ -344,7 +390,7 @@ async function renderInstrumental(
   const key = source.key;
   const work = trackWorkDir(key);
   const outInst = instrumentalPathForKey(key);
-  if (fs.existsSync(outInst) && fs.statSync(outInst).size > 1024) {
+  if (usableFile(outInst)) {
     job.status = "ready";
     job.progress = 1;
     rememberKey(trackId, key);
@@ -355,6 +401,40 @@ async function renderInstrumental(
   job.status = "processing";
   job.progress = 0.02;
   writeStatus(key, job);
+
+  // Older instrumental on disk: cut the stem delay off the front instead of
+  // separating again (seconds, not minutes).
+  const legacyInst = legacyInstrumentalPathForKey(key);
+  if (usableFile(legacyInst)) {
+    const tmp = path.join(work, "instrumental-v2.tmp.m4a");
+    const fix = await run(ffDecode, [
+      "-nostdin",
+      "-hide_banner",
+      "-y",
+      "-i",
+      legacyInst,
+      "-af",
+      `atrim=start_sample=${LEGACY_MP3_DELAY_SAMPLES},asetpts=PTS-STARTPTS`,
+      "-c:a",
+      "aac",
+      "-b:a",
+      "256k",
+      "-movflags",
+      "+faststart",
+      tmp,
+    ]);
+    if (fix.code === 0 && usableFile(tmp)) {
+      fs.renameSync(tmp, outInst);
+      fs.rmSync(legacyInst, { force: true });
+      job.status = "ready";
+      job.progress = 1;
+      rememberKey(trackId, key);
+      writeStatus(key, job);
+      return;
+    }
+    fs.rmSync(tmp, { force: true });
+    // Could not repair it — fall through and separate from scratch.
+  }
 
   const wavIn = path.join(work, "input.wav");
   job.progress = 0.05;
@@ -391,6 +471,7 @@ async function renderInstrumental(
       job.status = "error";
       job.error = `Failed to decode audio for separation.\n${msg.slice(-400)}`;
     }
+    fs.rmSync(wavIn, { force: true });
     writeStatus(key, job);
     return;
   }
@@ -399,21 +480,37 @@ async function renderInstrumental(
   writeStatus(key, job);
 
   const sepDir = path.join(work, "separated");
+  // A failed earlier run can leave partial stems behind.
+  fs.rmSync(sepDir, { recursive: true, force: true });
   fs.mkdirSync(sepDir, { recursive: true });
+  /** Large intermediates; never leave them behind, success or failure. */
+  const cleanup = () => {
+    fs.rmSync(sepDir, { recursive: true, force: true });
+    fs.rmSync(wavIn, { force: true });
+  };
   const node = process.execPath;
+  // WAV stems: sample-aligned with the source. MP3 stems added encoder delay
+  // that put the instrumental 25 ms behind the mix.
+  let lastWrite = 0;
   const sep = await run(
     node,
-    [cli, wavIn, "--mp3", "--output", sepDir, "--overlap", "0.25"],
+    [cli, wavIn, "--output", sepDir, "--overlap", "0.25"],
     (line) => {
       const p = parseDemucsProgress(line);
       if (p != null) {
         job.progress = 0.1 + p * 0.8;
-        writeStatus(key, job);
+        const now = Date.now();
+        if (now - lastWrite > 2000) {
+          lastWrite = now;
+          writeStatus(key, job);
+        }
       }
     },
+    SEPARATION_TIMEOUT_MS,
   );
 
   if (sep.code !== 0) {
+    cleanup();
     job.status = "error";
     const raw = (sep.stderr || sep.stdout).slice(-800);
     job.error = /MODULE_NOT_FOUND|Cannot find module ['"]onnxruntime/i.test(raw)
@@ -425,12 +522,13 @@ async function renderInstrumental(
 
   const base = path.basename(wavIn, path.extname(wavIn));
   const stemDir = path.join(sepDir, base);
-  const drums = path.join(stemDir, "drums.mp3");
-  const bass = path.join(stemDir, "bass.mp3");
-  const other = path.join(stemDir, "other.mp3");
-  const vocalsSrc = path.join(stemDir, "vocals.mp3");
+  const drums = path.join(stemDir, "drums.wav");
+  const bass = path.join(stemDir, "bass.wav");
+  const other = path.join(stemDir, "other.wav");
+  const vocalsSrc = path.join(stemDir, "vocals.wav");
   for (const p of [drums, bass, other]) {
     if (!fs.existsSync(p)) {
+      cleanup();
       job.status = "error";
       job.error = `Separation finished but stem missing: ${path.basename(p)}`;
       writeStatus(key, job);
@@ -443,11 +541,13 @@ async function renderInstrumental(
 
   const ff = findFfmpeg();
   if (!ff) {
+    cleanup();
     job.status = "unavailable";
     job.error = "ffmpeg is required to prepare high-quality instrumentals.";
     writeStatus(key, job);
     return;
   }
+  const outTmp = path.join(work, "instrumental-v2.tmp.m4a");
   const mix = await run(ff, [
     "-nostdin",
     "-hide_banner",
@@ -466,35 +566,45 @@ async function renderInstrumental(
     "256k",
     "-movflags",
     "+faststart",
-    outInst,
+    outTmp,
   ]);
 
-  if (mix.code !== 0 || !fs.existsSync(outInst)) {
+  if (mix.code !== 0 || !usableFile(outTmp)) {
+    cleanup();
+    fs.rmSync(outTmp, { force: true });
     job.status = "error";
     job.error = `Failed to mix instrumental stems.\n${mix.stderr.slice(-400)}`;
     writeStatus(key, job);
     return;
   }
+  // Publish only a finished file: a half-written one would be served as ready.
+  fs.renameSync(outTmp, outInst);
 
   // Keep vocals for the local lyrics aligner (envelope DTW)
-  if (fs.existsSync(vocalsSrc) && fs.statSync(vocalsSrc).size > 1024) {
-    try {
-      fs.copyFileSync(vocalsSrc, vocalsPathForKey(key));
-    } catch {
-      /* aligner will fall back to the mix */
+  if (usableFile(vocalsSrc)) {
+    const vocalsTmp = path.join(work, "vocals.tmp.m4a");
+    const enc = await run(ff, [
+      "-nostdin",
+      "-hide_banner",
+      "-y",
+      "-i",
+      vocalsSrc,
+      "-c:a",
+      "aac",
+      "-b:a",
+      "160k",
+      vocalsTmp,
+    ]);
+    if (enc.code === 0 && usableFile(vocalsTmp)) {
+      fs.renameSync(vocalsTmp, vocalsPathForKey(key));
+      fs.rmSync(legacyVocalsPathForKey(key), { force: true });
+    } else {
+      // aligner will fall back to the mix
+      fs.rmSync(vocalsTmp, { force: true });
     }
   }
 
-  try {
-    fs.rmSync(sepDir, { recursive: true, force: true });
-  } catch {
-    /* ignore */
-  }
-  try {
-    fs.unlinkSync(wavIn);
-  } catch {
-    /* ignore */
-  }
+  cleanup();
 
   job.status = "ready";
   job.progress = 1;
@@ -509,8 +619,7 @@ function infoFromKey(
   meta?: KaraokeRequestMeta,
 ): KaraokeInfo | null {
   const inst = instrumentalPathForKey(key);
-  const instReady =
-    fs.existsSync(inst) && fs.statSync(inst).size > 1024;
+  const instReady = usableFile(inst);
   if (instReady) {
     return {
       status: "ready",
@@ -535,14 +644,6 @@ function infoFromKey(
       progress?: number;
       bootId?: string;
     };
-    if (parsed.status === "ready" && fs.existsSync(inst) && fs.statSync(inst).size > 1024) {
-      return {
-        status: "ready",
-        quality: "demucs",
-        streamUrl: karaokeStreamUrl(trackId, meta),
-        progress: 1,
-      };
-    }
     if (parsed.status === "processing" || parsed.status === "queued") {
       // Only trust in-flight statuses backed by a job in this process.
       // Otherwise it is a leftover from a dead server — report null so the
@@ -571,16 +672,12 @@ function infoFromKey(
   return null;
 }
 
-export function getKaraokeInfo(
-  trackId: string,
-  meta?: KaraokeRequestMeta,
-): KaraokeInfo {
+export function getKaraokeInfo(trackId: string, meta?: KaraokeRequestMeta): KaraokeInfo {
   if (!demucsCliPath()) {
     return {
       status: "unavailable",
       quality: "none",
-      error:
-        "HT-Demucs is not installed. Run npm install demucs and restart Polarr.",
+      error: "HT-Demucs is not installed. Run npm install demucs and restart Polarr.",
     };
   }
   if (!findFfmpeg()) {
@@ -626,10 +723,7 @@ export function getKaraokeInfo(
   return { status: "idle", quality: "none", progress: 0 };
 }
 
-function karaokeKeysForTrack(
-  trackId: string,
-  meta?: KaraokeRequestMeta,
-): string[] {
+function karaokeKeysForTrack(trackId: string, meta?: KaraokeRequestMeta): string[] {
   const keys: string[] = [];
   const add = (k: string | null | undefined) => {
     if (k && !keys.includes(k)) keys.push(k);
@@ -647,25 +741,21 @@ function karaokeKeysForTrack(
   return keys;
 }
 
-export function getInstrumentalFile(
-  trackId: string,
-  meta?: KaraokeRequestMeta,
-): string | null {
+export function getInstrumentalFile(trackId: string, meta?: KaraokeRequestMeta): string | null {
   for (const key of karaokeKeysForTrack(trackId, meta)) {
     const inst = instrumentalPathForKey(key);
-    if (fs.existsSync(inst) && fs.statSync(inst).size > 1024) return inst;
+    if (usableFile(inst)) return inst;
   }
   return null;
 }
 
 /** Isolated vocal stem when karaoke Demucs has already run for this track. */
-export function getVocalsFile(
-  trackId: string,
-  meta?: KaraokeRequestMeta,
-): string | null {
+export function getVocalsFile(trackId: string, meta?: KaraokeRequestMeta): string | null {
   for (const key of karaokeKeysForTrack(trackId, meta)) {
     const vocals = vocalsPathForKey(key);
-    if (fs.existsSync(vocals) && fs.statSync(vocals).size > 1024) return vocals;
+    if (usableFile(vocals)) return vocals;
+    const legacy = legacyVocalsPathForKey(key);
+    if (usableFile(legacy)) return legacy;
   }
   return null;
 }
@@ -673,10 +763,7 @@ export function getVocalsFile(
 /**
  * Ensure instrumental exists (queues Demucs for an on-disk library file).
  */
-export function ensureKaraokeInstrumental(
-  trackId: string,
-  meta?: KaraokeRequestMeta,
-): KaraokeInfo {
+export function ensureKaraokeInstrumental(trackId: string, meta?: KaraokeRequestMeta): KaraokeInfo {
   const info = getKaraokeInfo(trackId, meta);
   if (info.status === "ready" || info.status === "unavailable") return info;
   if (info.status === "processing" || info.status === "queued") return info;
@@ -685,8 +772,7 @@ export function ensureKaraokeInstrumental(
     return {
       status: "unavailable",
       quality: "none",
-      error:
-        "HT-Demucs is not installed. Run npm install demucs and restart Polarr.",
+      error: "HT-Demucs is not installed. Run npm install demucs and restart Polarr.",
     };
   }
 
@@ -719,7 +805,7 @@ export function ensureKaraokeInstrumental(
   rememberKey(trackId, source.key);
   rememberKey(source.libraryId, source.key);
 
-  job.promise = chain = chain
+  job.promise = state.chain = state.chain
     .then(async () => {
       job.status = "processing";
       writeStatus(source.key, job);

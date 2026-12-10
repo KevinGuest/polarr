@@ -1,5 +1,6 @@
 "use client";
 
+import { isArtistPath } from "@/lib/artist-ref";
 import Link from "next/link";
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { usePathname } from "next/navigation";
@@ -34,18 +35,17 @@ import { MobileBottomDock } from "@/components/mobile-bottom-dock";
 import { NowPlayingBar } from "@/components/now-playing-bar";
 import { PlayerPanels, PlayerQueueRail } from "@/components/player-panels";
 import { PlayerProvider } from "@/components/player-provider";
-import { NotificationsBell, NotificationsLink, useNotifications } from "@/components/admin-error-notifications";
+import {
+  NotificationsBell,
+  NotificationsLink,
+  useNotifications,
+} from "@/components/admin-error-notifications";
 import { ProfileDrawer, UserMenu } from "@/components/user-menu";
 import { AuthProvider, useAuth } from "@/components/auth-provider";
 import { BanStatusBox } from "@/components/ban-status-box";
 import { DesktopChromeBridge } from "@/components/desktop-chrome-bridge";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { usePlayer } from "@/components/player-provider";
 import {
   captureDesktopQueryParam,
@@ -91,23 +91,12 @@ const adminNavGroups = [
   },
 ] as const;
 
-const AUTH_PATHS = new Set([
-  "/setup",
-  "/login",
-  "/join",
-  "/forgot-password",
-  "/reset-password",
-]);
+const AUTH_PATHS = new Set(["/setup", "/login", "/join", "/forgot-password", "/reset-password"]);
 const MINIPLAYER_PATH = "/miniplayer";
 
 function PolarrMark({ className }: { className?: string }) {
   return (
-    <span
-      className={cn(
-        "relative inline-flex shrink-0 overflow-hidden rounded-[4px]",
-        className,
-      )}
-    >
+    <span className={cn("relative inline-flex shrink-0 overflow-hidden rounded-[4px]", className)}>
       {/* PNG has padding around the glyph — crop in so it matches wordmark weight. */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
@@ -148,18 +137,11 @@ function NavLink({
       }}
       className={cn(
         "flex w-full items-center rounded-md text-sm transition-colors",
-        compact
-          ? "justify-center px-2 py-2.5"
-          : "gap-3 px-3 py-2",
-        active
-          ? "font-medium text-foreground"
-          : "text-muted-foreground hover:text-foreground",
+        compact ? "justify-center px-2 py-2.5" : "gap-3 px-3 py-2",
+        active ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
       )}
     >
-      <Icon
-        className="size-[1.15rem] shrink-0"
-        strokeWidth={active ? 2.25 : 1.75}
-      />
+      <Icon className="size-[1.15rem] shrink-0" strokeWidth={active ? 2.25 : 1.75} />
       {!compact ? <span className="truncate">{label}</span> : null}
     </Link>
   );
@@ -183,7 +165,7 @@ function AdminNav({
   pathname,
   onNavigate,
 }: {
-  groups: typeof adminNavGroups[number][];
+  groups: (typeof adminNavGroups)[number][];
   pathname: string;
   onNavigate?: () => void;
 }) {
@@ -230,10 +212,7 @@ function DownloadsLink({ compact = false }: { compact?: boolean }) {
         compact ? "size-8 rounded-md" : "size-9 rounded-full",
       )}
     >
-      <Download
-        className={compact ? "size-[1.15rem]" : "size-5"}
-        strokeWidth={1.75}
-      />
+      <Download className={compact ? "size-[1.15rem]" : "size-5"} strokeWidth={1.75} />
     </Link>
   );
 }
@@ -273,21 +252,21 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   const { desktopShell, overlayTitlebar } = useDesktopShellMode();
   const isSearchPage = pathname === "/search";
   const isLibraryPage = pathname === "/library";
-  const isArtistPage = pathname === "/artist";
+  const isArtistPage = isArtistPath(pathname);
   const isAlbumPage = pathname.startsWith("/album");
   const isPlaylistPage = pathname.startsWith("/playlist");
-  const isProfilePage =
-    pathname === "/profile" || pathname.startsWith("/u/");
+  const isProfilePage = pathname === "/profile" || pathname.startsWith("/u/");
   const isNotificationsPage = pathname === "/notifications";
   const isDownloadsPage = pathname === "/downloads";
   const isHomePage = pathname === "/";
   const isBrowsePage = pathname.startsWith("/browse/");
-  const mobileTitle =
-    isSearchPage || isLibraryPage ? null : mobilePageTitle(pathname);
+  const mobileTitle = isSearchPage || isLibraryPage ? null : mobilePageTitle(pathname);
   const { unread: notificationUnread } = useNotifications();
   const [libraryExpanded, setLibraryExpanded] = useState(false);
   const [libraryCollapsed, setLibraryCollapsed] = useState(false);
   useEffect(() => {
+    // Existing effect, predates this rule; restructuring it is a separate change.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setLibraryExpanded(false);
   }, [pathname]);
   const { role } = useAuth();
@@ -297,14 +276,15 @@ function ShellInner({ children }: { children: React.ReactNode }) {
     if (isPolarrDesktop()) return false;
     return window.matchMedia("(max-width: 1023px)").matches;
   });
-  const isAdminPath =
-    pathname === "/admin" || pathname.startsWith("/admin/");
+  const isAdminPath = pathname === "/admin" || pathname.startsWith("/admin/");
   const dismissOverlays = () => setPanel("none");
   const useLibraryPageScroll = isLibraryPage && mobileViewport;
   const queueRailOpen = isPanelOpen("queue");
 
   useEffect(() => {
     if (desktopShell) {
+      // Existing effect, predates this rule; restructuring it is a separate change.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setMobileViewport(false);
       return;
     }
@@ -334,7 +314,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
         if (!isStaff) return null;
         return group;
       })
-      .filter(Boolean) as typeof adminNavGroups[number][];
+      .filter(Boolean) as (typeof adminNavGroups)[number][];
   }, [role]);
 
   const closeAdminNav = () => setAdminNavOpen(false);
@@ -357,7 +337,18 @@ function ShellInner({ children }: { children: React.ReactNode }) {
               : "max-lg:pb-[calc(var(--mobile-dock-stack)+var(--mobile-dock-player-h)+1rem)]"
             : "max-lg:pb-[calc(var(--mobile-dock-stack)+1rem)]"),
       ),
-    [isAdminPath, isAlbumPage, isArtistPage, isBrowsePage, isLibraryPage, isPlaylistPage, isProfilePage, isSearchPage, isRemotePlayback, track],
+    [
+      isAdminPath,
+      isAlbumPage,
+      isArtistPage,
+      isBrowsePage,
+      isLibraryPage,
+      isPlaylistPage,
+      isProfilePage,
+      isSearchPage,
+      isRemotePlayback,
+      track,
+    ],
   );
 
   const adminSidebarInner = (
@@ -372,11 +363,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
       </Link>
       <div className="flex min-h-0 flex-1 flex-col">
         <ScrollArea className="min-h-0 flex-1">
-          <AdminNav
-            groups={visibleAdminGroups}
-            pathname={pathname}
-            onNavigate={closeAdminNav}
-          />
+          <AdminNav groups={visibleAdminGroups} pathname={pathname} onNavigate={closeAdminNav} />
         </ScrollArea>
         <div className="mt-auto space-y-2">
           <BanStatusBox />
@@ -426,8 +413,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
             data-polarr-app-header
             className={cn(
               "hidden shrink-0 grid-cols-[1fr_minmax(0,28rem)_1fr] items-center gap-3 border-b border-border px-5 py-3 lg:grid",
-              overlayTitlebar &&
-                "relative !grid h-12 min-h-12 grid-cols-1 gap-0 py-0",
+              overlayTitlebar && "relative !grid h-12 min-h-12 grid-cols-1 gap-0 py-0",
             )}
           >
             {overlayTitlebar ? (
@@ -527,8 +513,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
               isAlbumPage && "hidden",
               isPlaylistPage && "hidden",
               isBrowsePage && "hidden",
-              isProfilePage &&
-                "absolute inset-x-0 top-0 z-20 bg-transparent",
+              isProfilePage && "absolute inset-x-0 top-0 z-20 bg-transparent",
             )}
           >
             {isHomePage || isProfilePage ? (
@@ -543,9 +528,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                 <div className="min-w-0 flex-1" />
                 <div className="flex shrink-0 items-center gap-1">
                   {!isDownloadsPage ? <DownloadsLink /> : null}
-                  {!isNotificationsPage ? (
-                    <NotificationsLink unread={notificationUnread} />
-                  ) : null}
+                  {!isNotificationsPage ? <NotificationsLink unread={notificationUnread} /> : null}
                   <ProfileDrawer side="right" />
                 </div>
               </>
@@ -599,9 +582,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
         <div className="relative flex min-h-0 min-w-0 flex-1">
           {!isAdminPath && libraryExpanded ? (
             <Suspense fallback={null}>
-              <ExpandedLibraryPanel
-                onClose={() => setLibraryExpanded(false)}
-              />
+              <ExpandedLibraryPanel onClose={() => setLibraryExpanded(false)} />
             </Suspense>
           ) : null}
           <aside
@@ -649,12 +630,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
           >
             <main className="h-full">
               {useLibraryPageScroll ? (
-                <div
-                  className={cn(
-                    mainPadding,
-                    "flex h-full min-h-0 flex-col overflow-hidden",
-                  )}
-                >
+                <div className={cn(mainPadding, "flex h-full min-h-0 flex-col overflow-hidden")}>
                   {children}
                 </div>
               ) : (
@@ -672,11 +648,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
       {!isAdminPath && <NowPlayingBar />}
       {!isAdminPath && !desktopShell && <MobileBottomDock />}
       {desktopShell && !overlayTitlebar ? (
-        <ProfileDrawer
-          side="right"
-          showTrigger={false}
-          listenForDesktopTrigger
-        />
+        <ProfileDrawer side="right" showTrigger={false} listenForDesktopTrigger />
       ) : null}
     </div>
   );

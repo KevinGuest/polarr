@@ -15,6 +15,7 @@ import { parseNotifyEvents, serializeNotifyEvents, type NotifyEventFlags } from 
 import { LISTEN_HEARTBEAT_SECONDS, LISTEN_QUALIFY_SECONDS } from "./listen";
 import { isUserRole, type UserRole } from "./roles";
 import { globalSingleton } from "./ttl-cache";
+import { artistHref } from "./artist-ref";
 import {
   DEFAULT_DOWNLOAD_QUALITY,
   isDownloadQuality,
@@ -3744,6 +3745,28 @@ export function findLibraryAlbumBySlugs(
   return null;
 }
 
+/** Library artist whose name slugifies to `artistSlug`. */
+export function findLibraryArtistBySlug(
+  artistSlug: string,
+  slugify: (value: string) => string,
+): string | null {
+  // Narrow by the first word (index range), then compare slugs.
+  const firstWord = artistSlug.split("-")[0] || "";
+  if (!firstWord) return null;
+  const rows = getDb()
+    .prepare(
+      `SELECT DISTINCT artist FROM tracks
+       WHERE lower(artist) >= ? AND lower(artist) < ?
+         AND ${LIBRARY_TRACK_FILTER}
+       LIMIT 5000`,
+    )
+    .all(firstWord, `${firstWord}￿`) as { artist: string }[];
+  for (const row of rows) {
+    if (slugify(row.artist) === artistSlug) return row.artist;
+  }
+  return null;
+}
+
 /** Distinct albums from library tracks, newest activity first. */
 export function listAlbumsPaginated(limit = 10, offset = 0): AlbumListRow[] {
   return getDb()
@@ -4615,10 +4638,7 @@ function notifyFromRequest(
     actorLabel = req.requestedBy || "Someone";
     if (media === "artist") {
       message = `requested artist ${req.artist || req.title}`;
-      href = `/artist?name=${encodeURIComponent(req.artist || req.title)}`;
-      if (req.foreignArtistId) {
-        href += `&foreignArtistId=${encodeURIComponent(req.foreignArtistId)}`;
-      }
+      href = artistHref({ name: req.artist || req.title });
     } else if (media === "album") {
       message = `requested album ${req.title} by ${req.artist}`;
     } else {

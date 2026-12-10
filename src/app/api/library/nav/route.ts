@@ -1,3 +1,4 @@
+import { artistHref } from "@/lib/artist-ref";
 import { json, getAuthUser } from "@/lib/api";
 import {
   countLikedTracks,
@@ -10,12 +11,7 @@ import {
   listUserPlaylistsInFolder,
   topArtistsFromUserLibrary,
 } from "@/lib/db";
-import {
-  albumCoverKey,
-  artistCoverKey,
-  getAlbumCoverMap,
-  getArtistCoverMap,
-} from "@/lib/lidarr";
+import { albumCoverKey, artistCoverKey, getAlbumCoverMap, getArtistCoverMap } from "@/lib/lidarr";
 import { albumHref } from "@/lib/album-ref";
 
 export const dynamic = "force-dynamic";
@@ -30,10 +26,8 @@ export async function GET() {
   const pinOrder = new Map(pins.map((p, i) => [p.itemKey, i]));
 
   const albums = listPinnedAlbumNavItems(user.id).map((item) => {
-    const fromDb =
-      item.image && /^https?:\/\//i.test(item.image) ? item.image : null;
-    const fromLidarr =
-      covers.get(albumCoverKey(item.artist, item.title)) || null;
+    const fromDb = item.image && /^https?:\/\//i.test(item.image) ? item.image : null;
+    const fromLidarr = covers.get(albumCoverKey(item.artist, item.title)) || null;
     const pinKey = libraryAlbumPinKey(item.artist, item.title);
     return {
       type: "album" as const,
@@ -95,7 +89,6 @@ export async function GET() {
   // Artists the user actually has in their library — not the full Lidarr scan.
   const libraryArtists = topArtistsFromUserLibrary(user.id, 200).map((row) => {
     const name = row.artist;
-    const qs = new URLSearchParams({ name });
     const image = artistCovers.get(artistCoverKey(name)) || null;
     return {
       type: "artist" as const,
@@ -106,7 +99,7 @@ export async function GET() {
       image,
       pinKey: "",
       pinned: false,
-      href: `/artist?${qs.toString()}`,
+      href: artistHref({ name }),
       updatedAt: row.tracks,
     };
   });

@@ -12,6 +12,7 @@ import { MediaShelfRow, MediaTileShell, ShelfHeader } from "@/components/media-s
 import {
   usePlayer,
   usePrefetchHeads,
+  usePrewarmLiveTracks,
   useWarmLibraryTrack,
   type PlayerTrack,
 } from "@/components/player-provider";
@@ -144,6 +145,8 @@ export function ArtistClient({
   // Heads for the top 10 so Popular rows start instantly.
   const popularHeadTracks = useMemo(() => tracks.slice(0, 10), [tracks]);
   usePrefetchHeads(popularHeadTracks);
+  // Not in the library yet (the usual case for a new artist): resolve ahead.
+  usePrewarmLiveTracks(popularHeadTracks);
 
   if (!name) {
     return <p className="text-sm text-muted-foreground">Pick an artist from a track menu.</p>;

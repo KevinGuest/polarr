@@ -17,6 +17,7 @@ import { kickSaveOnPlay } from "@/lib/fallback-download";
 import { lidarrHasTrackFile } from "@/lib/lidarr";
 import { primaryArtistName } from "@/lib/track-match";
 import { ytDlpAvailable } from "@/lib/tools";
+import { prewarmYtmMatch } from "@/lib/ytm-match";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -56,7 +57,12 @@ function resolveLibraryTrack(input: {
 
 /**
  * Prefer local library; otherwise resolve a live remote stream (no download).
- * Body: { artist, title, album?, trackId? }
+ * Body: { artist, title, album?, trackId?, prewarm? }
+ *
+ * `prewarm` readies a track the user has not played yet and changes nothing
+ * they can see (no save-to-library, no error reports):
+ *   "match" — remember which YouTube upload it is (one HTTPS search);
+ *   "full"  — also resolve the stream URL and buffer its first bytes.
  */
 export async function POST(req: Request) {
   const user = getAuthUserFromRequest(req);
@@ -74,7 +80,10 @@ export async function POST(req: Request) {
     trackId?: string;
     duration?: number | null;
     expectedDurationSec?: number | null;
+    prewarm?: string;
   } | null;
+  const prewarm =
+    body?.prewarm === "match" || body?.prewarm === "full" ? body.prewarm : null;
 
   let artist = body?.artist?.trim() || "";
   let title = body?.title?.trim() || "";
@@ -87,6 +96,8 @@ export async function POST(req: Request) {
     durationRaw > 0
       ? durationRaw
       : null;
+
+  if (prewarm && policy.forceRickroll) return json({ prewarmed: false });
 
   if (policy.forceRickroll) {
     artist = RICKROLL.artist;
@@ -126,6 +137,26 @@ export async function POST(req: Request) {
   const liveArtist = policy.forceRickroll
     ? artist
     : primaryArtistName(artist) || artist;
+
+  if (prewarm) {
+    if (!(await ytDlpAvailable())) return json({ prewarmed: false });
+    if (prewarm === "match") {
+      const matched = await prewarmYtmMatch({
+        artist: liveArtist,
+        title,
+        expectedDurationSec,
+      });
+      return json({ prewarmed: matched });
+    }
+    const warmed = await createLiveSession({
+      artist: liveArtist,
+      title,
+      album: album || title,
+      expectedDurationSec,
+      background: true,
+    });
+    return json({ prewarmed: Boolean(warmed) });
+  }
 
   if (!(await ytDlpAvailable())) {
     const { notifyDiscordStreamError } = await import("@/lib/admin-notify");

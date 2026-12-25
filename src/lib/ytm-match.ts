@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import { getDb } from "./db";
 import { namesMatch, normalizeArtistName, primaryArtistName, titlesMatch } from "./track-match";
 import { ensureYtDlp } from "./tools";
+import { searchYtmSongs } from "./ytm-search";
 
 const SEARCH_LIMIT = 5;
 
@@ -30,22 +31,42 @@ export const YTM_AUDIO_FORMAT = "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudi
 
 /** Cap concurrent yt-dlp children so multi-user cold resolves don't melt the host. */
 const YTDLP_MAX_CONCURRENT = 4;
+/**
+ * Prewarm (speculative) resolves may hold at most this many of the slots, and
+ * always queue behind a real play, so a tap never waits on a guess.
+ */
+const YTDLP_BACKGROUND_MAX = 2;
 let ytdlpActive = 0;
+let ytdlpBackgroundActive = 0;
 const ytdlpWait: Array<() => void> = [];
+const ytdlpBackgroundWait: Array<() => void> = [];
 
-async function withYtDlpSlot<T>(fn: () => Promise<T>): Promise<T> {
-  if (ytdlpActive >= YTDLP_MAX_CONCURRENT) {
-    await new Promise<void>((resolve) => {
-      ytdlpWait.push(resolve);
-    });
+function pumpYtDlpSlots() {
+  while (ytdlpActive < YTDLP_MAX_CONCURRENT) {
+    const next =
+      ytdlpWait.shift() ??
+      (ytdlpBackgroundActive < YTDLP_BACKGROUND_MAX ? ytdlpBackgroundWait.shift() : undefined);
+    if (!next) return;
+    next();
   }
-  ytdlpActive += 1;
+}
+
+async function withYtDlpSlot<T>(fn: () => Promise<T>, background = false): Promise<T> {
+  await new Promise<void>((resolve) => {
+    const start = () => {
+      ytdlpActive += 1;
+      if (background) ytdlpBackgroundActive += 1;
+      resolve();
+    };
+    (background ? ytdlpBackgroundWait : ytdlpWait).push(start);
+    pumpYtDlpSlots();
+  });
   try {
     return await fn();
   } finally {
     ytdlpActive -= 1;
-    const next = ytdlpWait.shift();
-    if (next) next();
+    if (background) ytdlpBackgroundActive -= 1;
+    pumpYtDlpSlots();
   }
 }
 
@@ -77,6 +98,7 @@ function runYtDlp(
   ytDlp: string,
   args: string[],
   timeoutMs = 12_000,
+  background = false,
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   return withYtDlpSlot(
     () =>
@@ -113,7 +135,63 @@ function runYtDlp(
           resolve({ code: code ?? 1, stdout, stderr });
         });
       }),
+    background,
   );
+}
+
+/**
+ * Which YouTube player clients yt-dlp asks for a stream URL.
+ *  - "pinned":  android + web. One request and no JavaScript challenge, so it
+ *               is the quickest when YouTube allows it.
+ *  - "default": yt-dlp's own maintained client list. Slower (it solves a
+ *               JavaScript challenge, using this server's Node), but it is
+ *               what still works when YouTube switches the pinned clients to
+ *               SABR-only streaming and they return no audio formats at all.
+ * The one that last produced a URL is tried first, so a server pays for a
+ * failed attempt once, not on every play.
+ */
+type ClientStrategy = "pinned" | "default";
+let clientStrategy: ClientStrategy = "pinned";
+
+function clientArgs(strategy: ClientStrategy): string[] {
+  if (strategy === "pinned") {
+    return ["--extractor-args", "youtube:player_client=android,web"];
+  }
+  return [
+    // Only direct https formats are used; skip the manifest downloads.
+    "--extractor-args",
+    "youtube:skip=hls,dash",
+    "--js-runtimes",
+    `node:${process.execPath}`,
+  ];
+}
+
+const HAS_MEDIA_URL = /(^|\t)https?:\/\/\S+/im;
+
+/** Run a stream-URL yt-dlp command, falling back to the other client set. */
+async function runYtDlpForMedia(
+  ytDlp: string,
+  args: string[],
+  timeoutMs: number,
+  background = false,
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  const first = clientStrategy;
+  const order: ClientStrategy[] = [first, first === "pinned" ? "default" : "pinned"];
+  let last = { code: 1, stdout: "", stderr: "" };
+  for (const strategy of order) {
+    last = await runYtDlp(
+      ytDlp,
+      [...args, ...clientArgs(strategy)],
+      // The default clients make several requests and solve a challenge.
+      strategy === "default" ? Math.max(timeoutMs, 20_000) : timeoutMs,
+      background,
+    );
+    if (last.code === 0 && HAS_MEDIA_URL.test(last.stdout)) {
+      clientStrategy = strategy;
+      return last;
+    }
+  }
+  return last;
 }
 
 function tokens(s: string): string[] {
@@ -345,7 +423,7 @@ async function singleShotStream(
   title: string,
   expectedDurationSec?: number | null,
 ): Promise<{ candidate: YtmCandidate; mediaUrl: string } | null> {
-  const result = await runYtDlp(
+  const result = await runYtDlpForMedia(
     ytDlp,
     [
       `ytsearch1:${searchQuery}`,
@@ -357,8 +435,6 @@ async function singleShotStream(
       "--no-warnings",
       "--socket-timeout",
       "6",
-      "--extractor-args",
-      "youtube:player_client=android,web",
     ],
     9_000,
   );
@@ -507,6 +583,71 @@ function pickBest(hits: YtmCandidate[], wantTitle: string): YtmCandidate | null 
 }
 
 /**
+ * Fast match: YouTube Music's song search over HTTPS, no yt-dlp launch.
+ * Song results are catalog audio, so each credited artist is scored as that
+ * song's "Artist - Topic" channel and goes through the same artist and title
+ * gates as the yt-dlp ladder. Null means "no confident hit" (or the request
+ * failed) and the caller should fall back to that ladder.
+ */
+async function ytmSongSearchBest(
+  artist: string,
+  title: string,
+  expectedDurationSec?: number | null,
+): Promise<YtmCandidate | null> {
+  const hits = await searchYtmSongs(`${artist} ${title}`);
+  const candidates: YtmCandidate[] = [];
+  for (const hit of hits) {
+    let best: YtmCandidate | null = null;
+    for (const name of hit.artists.length ? hit.artists : [""]) {
+      const c = toCandidate(
+        {
+          id: hit.videoId,
+          title: hit.title,
+          channel: `${name} - Topic`,
+          duration: hit.durationSec ?? undefined,
+        },
+        artist,
+        title,
+        expectedDurationSec,
+      );
+      if (c && (!best || c.artistAgree > best.artistAgree)) best = c;
+    }
+    if (best) candidates.push(best);
+  }
+  return pickBest(candidates, title);
+}
+
+function rememberYtmMatch(cacheKey: string, hit: YtmCandidate) {
+  writeYtmMatchCache(cacheKey, {
+    videoId: hit.videoId,
+    pageUrl: hit.url || `https://www.youtube.com/watch?v=${hit.videoId}`,
+  });
+}
+
+/**
+ * Prewarm: find and remember the match for a track without launching yt-dlp,
+ * so a later play skips the search entirely. Cheap enough to run for a whole
+ * tracklist. Returns whether a match is now cached.
+ */
+export async function prewarmYtmMatch(input: {
+  artist: string;
+  title: string;
+  expectedDurationSec?: number | null;
+}): Promise<boolean> {
+  const artist = primaryArtistName(input.artist || "") || (input.artist || "").trim();
+  const title = (input.title || "").trim();
+  if (!artist || !title) return false;
+  const cacheKey = ytmMatchKey(artist, title);
+  const cached = readYtmMatchCache(cacheKey);
+  if (cached !== undefined) return Boolean(cached);
+  const hit = await ytmSongSearchBest(artist, title, input.expectedDurationSec);
+  // A miss here is not cached: the slower yt-dlp ladder may still find it.
+  if (!hit) return false;
+  rememberYtmMatch(cacheKey, hit);
+  return true;
+}
+
+/**
  * Find a ranked YouTube Music / Official Audio match (watch URL).
  * Downloads use this; live play prefers {@link resolveYtmStreamRemote}.
  */
@@ -539,6 +680,12 @@ export async function matchYtmAudio(input: {
       isOfficialAudio: true,
       artistAgree: 1,
     };
+  }
+
+  const songHit = await ytmSongSearchBest(artist, title, input.expectedDurationSec);
+  if (songHit) {
+    rememberYtmMatch(cacheKey, songHit);
+    return songHit;
   }
 
   // One-shot metadata (same process as stream resolve, keeps caches warm)
@@ -612,11 +759,14 @@ async function flatSearchBest(
 }
 
 /** Progressive media URL for live streaming (may expire). */
-export async function resolveYtmMediaUrl(pageOrIdUrl: string): Promise<string | null> {
+export async function resolveYtmMediaUrl(
+  pageOrIdUrl: string,
+  opts: { background?: boolean } = {},
+): Promise<string | null> {
   const ytDlp = await ensureYtDlp();
   if (!ytDlp) return null;
 
-  const result = await runYtDlp(
+  const result = await runYtDlpForMedia(
     ytDlp,
     [
       pageOrIdUrl,
@@ -627,10 +777,9 @@ export async function resolveYtmMediaUrl(pageOrIdUrl: string): Promise<string | 
       "--no-warnings",
       "--socket-timeout",
       "6",
-      "--extractor-args",
-      "youtube:player_client=android,web",
     ],
     12_000,
+    Boolean(opts.background),
   );
   if (result.code !== 0) return null;
   return (
@@ -643,16 +792,22 @@ export async function resolveYtmMediaUrl(pageOrIdUrl: string): Promise<string | 
 
 /**
  * Match → streamable media URL.
- * Fast path: one yt-dlp process (search + URL). Fallback: flat race + -g.
+ * Fast path: HTTPS song search, then one yt-dlp launch for the media URL.
+ * Fallback: yt-dlp one-shots (search + URL), then flat race + -g.
+ *
+ * `background` marks a speculative prewarm: it yields yt-dlp slots to real
+ * plays and never runs the expensive fallback ladder.
  */
 export async function resolveYtmStreamRemote(input: {
   artist: string;
   title: string;
   query?: string;
   expectedDurationSec?: number | null;
+  background?: boolean;
 }): Promise<string | null> {
   const ytDlp = await ensureYtDlp();
   if (!ytDlp) return null;
+  const background = Boolean(input.background);
 
   const artist = primaryArtistName(input.artist || "") || (input.artist || "").trim();
   const title = (input.title || "").trim();
@@ -664,8 +819,19 @@ export async function resolveYtmStreamRemote(input: {
   const cached = readYtmMatchCache(cacheKey);
   if (cached === null) return null;
   if (cached) {
-    return resolveYtmMediaUrl(cached.pageUrl);
+    return resolveYtmMediaUrl(cached.pageUrl, { background });
   }
+
+  // 0) Song search over HTTPS: a few hundred ms instead of a yt-dlp search.
+  const songHit = await ytmSongSearchBest(artist, title, input.expectedDurationSec);
+  if (songHit) {
+    const mediaUrl = await resolveYtmMediaUrl(songHit.url, { background });
+    if (mediaUrl) {
+      rememberYtmMatch(cacheKey, songHit);
+      return mediaUrl;
+    }
+  }
+  if (background) return null;
 
   // 1) + 2) Both one-shots start together. They used to run back to back, so
   // whenever the "official audio" query missed (common: no Topic upload, or a
@@ -710,7 +876,11 @@ export async function resolveYtmStreamRemote(input: {
   // 3) Flat-search race, then one -g (no second one-shot pass)
   const best = await flatSearchBest(ytDlp, artist, title, base, input.expectedDurationSec);
   if (!best) {
-    writeYtmMatchCache(cacheKey, null);
+    // "No match" is only remembered when no search found the song. If the
+    // song search did find it, the failure was fetching its stream URL (a
+    // YouTube or yt-dlp hiccup), and blocking the track for hours would be wrong.
+    if (songHit) rememberYtmMatch(cacheKey, songHit);
+    else writeYtmMatchCache(cacheKey, null);
     return null;
   }
 

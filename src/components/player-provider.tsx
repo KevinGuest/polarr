@@ -987,37 +987,69 @@ function runWarmSlot(task: () => Promise<void>) {
   else warmWaiters.push(start);
 }
 
+type LivePrewarmMode = "match" | "full";
+/** artist|title → strongest prewarm already requested this session. */
+const livePrewarmed = new Map<string, LivePrewarmMode>();
+
+/**
+ * Ready a catalog (not-in-library) track on the server before it is played.
+ *  - "match": the server remembers which upload it is (one quick lookup);
+ *  - "full":  it also resolves the stream and buffers the first bytes, so the
+ *             play that follows starts straight away.
+ * Nothing is saved to the library until the track is actually played.
+ * `urgent` (hover / press) skips the queue that page-load prewarms wait in.
+ */
+function prewarmLiveTrack(
+  track: PlayerTrack | null | undefined,
+  mode: LivePrewarmMode,
+  urgent = false,
+) {
+  if (!track || !isEphemeralTrack(track)) return;
+  if (!audioPrefetchAllowed()) return;
+  const artist = (track.resolveArtist || "").trim() || track.artist;
+  const title = track.title;
+  if (!artist || !title) return;
+  const key = `${artist}|${title}`.toLowerCase();
+  const done = livePrewarmed.get(key);
+  if (done === "full" || done === mode) return;
+  if (livePrewarmed.size > 400) livePrewarmed.clear();
+  livePrewarmed.set(key, mode);
+
+  const task = async () => {
+    try {
+      await fetch("/api/live", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title,
+          artist,
+          album: track.album,
+          duration: track.duration || undefined,
+          prewarm: mode,
+        }),
+        credentials: "same-origin",
+      });
+    } catch {
+      /* ignore */
+    }
+  };
+  if (urgent) void task();
+  else runWarmSlot(task);
+}
+
 /**
  * Warm a library stream (or resolve a live/catalog track) ahead of play.
  * Used for next-in-queue, hover, and pointerdown intent.
  */
 function warmLibraryStream(track: PlayerTrack | null | undefined) {
   if (!track) return;
+  if (isEphemeralTrack(track)) {
+    prewarmLiveTrack(track, "full");
+    return;
+  }
   if (prefetched.has(track.id)) return;
   prefetched.add(track.id);
   if (prefetched.size > 200) prefetched.clear();
-
-  if (isEphemeralTrack(track)) {
-    runWarmSlot(async () => {
-      try {
-        await fetch("/api/live", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            title: track.title,
-            artist: track.artist,
-            album: track.album,
-            trackId: isLibraryTrackId(track.id) ? track.id : undefined,
-            duration: track.duration || undefined,
-          }),
-          credentials: "same-origin",
-        });
-      } catch {
-        /* ignore */
-      }
-    });
-    return;
-  }
 
   const src = audioSrcFor(track);
   let pathname = src;
@@ -5207,6 +5239,31 @@ export function usePrimeFirstTrack(queue: readonly PlayerTrack[], primeFirst = t
     return () => window.clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- listKey is the identity of `queue`
   }, [listKey]);
+
+  usePrewarmLiveTracks(queue, primeFirst ? 2 : 0);
+}
+
+/** Most catalog rows readied per tracklist; the rest wait for hover / press. */
+const LIVE_PREWARM_MAX = 12;
+
+/**
+ * Page-mount prewarm for catalog (not-in-library) rows, the slow case when
+ * opening an artist or album for the first time. The first `fullCount` rows
+ * are fully readied (stream resolved, first bytes buffered); the following
+ * ones only get their match looked up, which is cheap and removes the search
+ * from the eventual play. Library rows are ignored.
+ */
+export function usePrewarmLiveTracks(tracks: readonly PlayerTrack[], fullCount = 2) {
+  const listKey = useMemo(() => tracks.map((t) => t.id).join("\u0000"), [tracks]);
+  useEffect(() => {
+    if (!listKey) return;
+    const id = window.setTimeout(() => {
+      const rows = tracks.filter((t) => isEphemeralTrack(t)).slice(0, LIVE_PREWARM_MAX);
+      rows.forEach((t, i) => prewarmLiveTrack(t, i < fullCount ? "full" : "match"));
+    }, 500);
+    return () => window.clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- listKey is the identity of `tracks`
+  }, [listKey, fullCount]);
 }
 
 /** Heads only (no first-track prime) — for search results / artist pages. */
@@ -5223,7 +5280,8 @@ export function usePrefetchHeads(tracks: readonly PlayerTrack[]) {
 /**
  * Pointerdown primes the idle audio bus immediately; a 150 ms hover dwell
  * Range-warms the HTTP cache *and* primes the spare bus (desktop pointers only).
- * Attach to track row play buttons for library (on-server) tracks.
+ * Attach to track row play buttons. Catalog (not-in-library) rows get their
+ * stream resolved on the server instead, on the same hover / press signals.
  */
 export function useWarmLibraryTrack() {
   const { warmLibraryStream, primeTrack } = usePlayer();
@@ -5240,7 +5298,26 @@ export function useWarmLibraryTrack() {
 
   return useCallback(
     (track: PlayerTrack | null | undefined): WarmTrackHandlers => {
-      if (!track || isEphemeralTrack(track)) return {};
+      if (!track) return {};
+      if (isEphemeralTrack(track)) {
+        return {
+          onPointerDown: (event) => {
+            if (event.button !== 0) return;
+            prewarmLiveTrack(track, "full", true);
+          },
+          onMouseEnter: () => {
+            clearHover();
+            if (typeof window !== "undefined" && !window.matchMedia("(hover: hover)").matches) {
+              return;
+            }
+            hoverTimerRef.current = window.setTimeout(() => {
+              hoverTimerRef.current = null;
+              prewarmLiveTrack(track, "full", true);
+            }, HOVER_PRIME_MS);
+          },
+          onMouseLeave: clearHover,
+        };
+      }
       return {
         onPointerDown: (event) => {
           if (event.button !== 0) return;

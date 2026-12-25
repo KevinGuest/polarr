@@ -43,6 +43,8 @@ const liveCache = new Map<string, LiveEntry>();
 /** artist|title → session id — reuse within TTL (skip next / replay). */
 const queryIndex = new Map<string, string>();
 const inFlight = new Map<string, Promise<{ id: string; streamUrl: string } | null>>();
+/** Keys whose in-flight resolve is a prewarm (low priority, may give up early). */
+const inFlightBackground = new Set<string>();
 
 function liveQueryKey(artist: string, title: string): string {
   // v3: primary artist + title. v2 keys may still hold pre-gate wrong-artist URLs.
@@ -181,12 +183,14 @@ export async function resolveLiveRemoteForTrack(input: {
   artist: string;
   title: string;
   expectedDurationSec?: number | null;
+  background?: boolean;
 }): Promise<string | null> {
   return resolveYtmStreamRemote({
     artist: input.artist,
     title: input.title,
     query: `${input.artist} ${input.title}`.trim(),
     expectedDurationSec: input.expectedDurationSec,
+    background: input.background,
   });
 }
 
@@ -473,13 +477,20 @@ function samePrimaryArtist(a: string, b: string): boolean {
   return Boolean(pa && pb && pa === pb);
 }
 
-/** Create a short-lived live play session; returns id for /api/live/[id]. */
+/**
+ * Create a short-lived live play session; returns id for /api/live/[id].
+ *
+ * `background` is a prewarm ahead of a possible play: it resolves at low
+ * priority and returns null rather than run the slow fallback search.
+ */
 export async function createLiveSession(input: {
   artist: string;
   title: string;
   album?: string;
   expectedDurationSec?: number | null;
+  background?: boolean;
 }): Promise<{ id: string; streamUrl: string } | null> {
+  const background = Boolean(input.background);
   const query = `${input.artist} ${input.title}`.trim();
   if (!query) return null;
 
@@ -523,13 +534,16 @@ export async function createLiveSession(input: {
   }
 
   const pending = inFlight.get(qKey);
-  if (pending) return pending;
+  // A real play never waits on a prewarm: that one may be queued behind other
+  // prewarms and gives up where a real resolve would keep searching.
+  if (pending && (background || !inFlightBackground.has(qKey))) return pending;
 
   const work = (async () => {
     const remoteUrl = await resolveLiveRemoteForTrack({
       artist: input.artist,
       title: input.title,
       expectedDurationSec: input.expectedDurationSec,
+      background,
     });
     if (!remoteUrl) return null;
 
@@ -550,9 +564,14 @@ export async function createLiveSession(input: {
       streamUrl: `/api/live/${entry.id}`,
     };
   })().finally(() => {
-    inFlight.delete(qKey);
+    if (inFlight.get(qKey) === work) {
+      inFlight.delete(qKey);
+      inFlightBackground.delete(qKey);
+    }
   });
 
   inFlight.set(qKey, work);
+  if (background) inFlightBackground.add(qKey);
+  else inFlightBackground.delete(qKey);
   return work;
 }

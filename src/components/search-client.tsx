@@ -762,7 +762,15 @@ export function SearchClient() {
                     duration: hit.duration,
                     quality: "local",
                   }
-                : null,
+                : {
+                    id: `stream:${hit.id}`,
+                    title: hit.title,
+                    artist: artistLine,
+                    resolveArtist: hit.artist,
+                    album: hit.album || "",
+                    duration: hit.duration,
+                    quality: "youtube",
+                  },
             )}
             className="shrink-0 text-left"
             aria-label={`Play ${hit.title}`}
@@ -974,7 +982,7 @@ export function SearchClient() {
         <button
           type="button"
           onClick={() => void playCatalogTrack(hit)}
-          {...warmTrack(hit.localTrackId ? pt : null)}
+          {...warmTrack(pt)}
           className="flex min-w-0 flex-1 items-center gap-3 text-left"
         >
           <CoverArt

@@ -36,7 +36,7 @@
     "tailwind-merge": "^3.6.0"
   },
   "devDependencies": {
-    "@capacitor/cli": "^7.2.0",
+    "@capacitor/cli": "^9.2.1",
     "@tailwindcss/postcss": "^4",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
